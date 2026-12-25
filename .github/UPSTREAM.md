@@ -4,11 +4,11 @@
 
 ## 边界
 
-pstack 里有两层东西：一个 agent 怎么把一件事做好的手艺，和谁来做、按什么步骤走、用哪个模型的指挥。
-本仓库留下手艺，把指挥换成 `owner-mode` 加 Paseo 或 rex-pack。
+pstack 里有两层东西：一个 agent 怎么把一件事做好的手艺，和谁来做、按什么步骤走、用哪个模型的编排。
+本仓库让 `owner-mode` 与 `poteto-mode` 并列共存、互不建立关系：两者共享手艺技能，统一通过 `rex-pack` 或 `paseo` 选人与调用子代理（平台不可达时，`poteto-mode` 回落到当前宿主内置子代理）。
 
-- 自有内容只在 `skills/owner-mode/`、`skills/setup-owner-stack/`、`plugins/paseo-worktree-project/`、`plugins/rex-session-panel/`、`.github/` 和 `GLOSSARY.md`。
-- 上游内容要么原样留着，要么列进下面的“不取的上游内容”整个删掉，不做局部修改。
+- 自有内容只在 `skills/owner-mode/`、`skills/setup-owner-stack/`、`docs/harness/rex-paseo.md`、`plugins/paseo-worktree-project/`、`plugins/rex-session-panel/`、`.github/` 和 `GLOSSARY.md`。
+- 上游内容默认原样留着；极少数需接入本仓平台调度的上游入口列进下面的“克制改动的上游文件”并保持最小改动；不需要的上游内容列进“不取的上游内容”整个删掉。
 - 仓库里有什么，安装的人就装到什么：不想要的上游技能在这里删，不靠安装工具逐个关。
 
 `python3 .github/scripts/stack.py check` 守住这三条，每个 PR 都跑。
@@ -19,25 +19,28 @@ rex-pack 用的是 [账本版](https://github.com/lideming0815/rex-pack-ledger)�
 
 ## 不取的上游内容
 
-判断标准：它替 agent 决定了谁来做、按什么步骤推进或用哪个模型，就和 `owner-mode` 占同一个位置。
+判断标准：会被本仓的 `rex-pack` / `paseo` 选人机制替代、只属于 Cursor 私有平台，或与本仓首页冲突的上游内容，整个不取。
 这些内容仍在 `pstack` 分支上，下面的对照表和每周的报告照常能读到它们。
 
 | 上游路径 | 为什么不取 |
 | --- | --- |
-| `skills/poteto-mode/` | 指挥本身：按任务类型选步骤表、起子代理、定模型 |
-| `skills/setup-pstack/` | 按角色配模型；这里使用 Paseo Profile 或 rex-pack Playbook |
-| `skills/arena/` | 多模型并行出方案再合并，依赖上面的模型配置 |
-| `skills/swarm/` | 把工作切片派给一组 agent，与派单重叠 |
-| `skills/interrogate/` | 多模型评审，与评审单重叠 |
-| `skills/figure-it-out/` | 设计一次大改动的整轮推进，与成形重叠 |
-| `skills/automate-me/` | 生成另一个个人指挥 |
-| `skills/poteto-help/` | 以 `poteto-mode` 为中心的导览 |
-| `agents/poteto-agent.md` | `poteto-mode` 的子代理定义 |
-| `automations/` | Cursor Automations 驱动的另一套推进流程 |
-| `docs/guide/` | `poteto-mode` 的教程 |
-| `README.md` | 上游的首页，讲的是上面这些；本仓库的首页是 `.github/README.md` |
+| `skills/setup-pstack/` | 模型与角色选择统一走 Paseo Profile 或 rex-pack 已配人选，不再维护第三套 `pstack-models.md`；不取它也让上游技能保持全部仅显式触发 |
+| `automations/` | Cursor Automations 驱动的云端自动化流程，本仓覆盖的宿主不运行 |
+| `README.md` | 上游的首页；本仓库的首页是 `.github/README.md` |
 
 新增一行时，同一个提交里把那个路径删掉。
+
+## 克制改动的上游文件
+
+只登记确实需要接入本仓 `rex-pack` / `paseo` 调度的上游入口文件，每处改动保持最小，不在表外改任何上游文件。
+`stack.py check` 会放行并公示这里的差异，`stack.py report` 会在上游改动这些文件时单列提醒复核。
+
+| 上游路径 | 改动范围 | 原因 |
+| --- | --- | --- |
+| `skills/poteto-mode/SKILL.md` | `Subagents` 与 `Harness` 入口增加 `docs/harness/rex-paseo.md` 路由说明 | 优先通过 `rex-pack` / `paseo` 选人与调用子代理，平台不可达时回落宿主内置子代理 |
+| `skills/arena/SKILL.md` | Phase A/C 增加 `docs/harness/rex-paseo.md` 指向 | 候选与跨厂商评委优先按 `notes` 从 `rex-pack` / `paseo` 已配人选选取 |
+| `skills/interrogate/SKILL.md` | Fan out 增加 `docs/harness/rex-paseo.md` 指向 | 评审者按 `notes` 选取，并按平台方式处理未提交改动 |
+| `skills/swarm/SKILL.md` | Phase A 增加 `docs/harness/rex-paseo.md` 指向 | worker 优先按 `notes` 从 `rex-pack` / `paseo` 已配人选选取 |
 
 ## 分支
 
@@ -76,7 +79,7 @@ git push -u origin upstream-sync && gh pr create --base main --head upstream-syn
 
 自有内容里用自己的话写进去的做法，各取自上游哪个文件。
 上游改了这些文件时，回看对应的落点。
-两张表都由 `stack.py` 读取：标题与第一列的反引号路径保持现在的写法。
+两张表与“克制改动的上游文件”表都由 `stack.py` 读取：标题与第一列的反引号路径保持现在的写法。
 “边界”里“自有内容只在”一行也由它读取：自有路径只在那一行增删，目录以 `/` 结尾。
 
 | 上游文件 | 我们的落点 | 取了什么 |

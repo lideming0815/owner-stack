@@ -433,7 +433,39 @@ class OwnerTest(unittest.TestCase):
         for link in (first, second):
             self.assertFalse(link.is_symlink())
             self.assertTrue((link.parent / 'owner-mode/SKILL.md').exists())
+            self.assertTrue((link.parent / 'poteto-mode/SKILL.md').exists())
         self.assertTrue(unrelated.is_symlink())
+
+    def test_stack_patched_upstream_guard(self):
+        # 把当前仓库的 origin/pstack 同步进临时克隆，验证克制改动表拦截未登记改动与过期登记。
+        pstack_sha = self.call('git', '-C', ROOT, 'rev-parse', 'origin/pstack').strip()
+        self.call('git', 'fetch', '-q', ROOT, pstack_sha)
+        self.call('git', 'update-ref', 'refs/remotes/origin/pstack', pstack_sha)
+        # 确保临时克隆反映当前工作树内容（包括未提交的改动）。
+        for rel in ('.github/UPSTREAM.md', '.github/scripts/stack.py', 'docs/harness/rex-paseo.md',
+                    'skills/poteto-mode/SKILL.md', 'skills/arena/SKILL.md',
+                    'skills/interrogate/SKILL.md', 'skills/swarm/SKILL.md'):
+            src = ROOT / rel
+            dst = self.repo / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+        stack = (sys.executable, self.repo / '.github/scripts/stack.py')
+        out = self.call(*stack, 'check')
+        self.assertIn('4 处克制改动的上游文件', out)
+        # 改到未登记的上游文件必须失败。
+        how = self.repo / 'skills/how/SKILL.md'
+        original = how.read_text(encoding='utf-8')
+        how.write_text(original + '\nextra\n', encoding='utf-8')
+        self.call(*stack, 'check', ok=False)
+        how.write_text(original, encoding='utf-8')
+        # 恢复一个已登记文件为上游原样时，必须提示从表里去掉。
+        self.call('git', 'checkout', 'origin/pstack', '--', 'skills/swarm/SKILL.md')
+        self.call(*stack, 'check', ok=False)
+        shutil.copy2(ROOT / 'skills/swarm/SKILL.md', self.repo / 'skills/swarm/SKILL.md')
+        # report 遇到克制改动文件在上游变化时应高亮列出。
+        report = self.call(*stack, 'report', 'dc4938d', pstack_sha)
+        self.assertIn('### 克制改动的上游文件', report)
+        self.assertIn('`skills/poteto-mode/SKILL.md`', report)
 
 
 if __name__ == '__main__':

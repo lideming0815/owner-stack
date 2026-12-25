@@ -3,12 +3,12 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/overview-dark.svg">
-    <img src="assets/overview-light.svg" width="100%" alt="pstack 里有指挥和手艺两层。owner-stack 不取指挥，换成 owner-mode 加 Paseo 或 rex-pack；手艺原样保留，每周经 PR 跟上游；另加一份共用约定。技能和约定一起装进 Claude Code、Codex、Pi、Gemini CLI、Antigravity 等 agent。">
+    <img src="assets/overview-light.svg" width="100%" alt="owner-stack 让 owner-mode 与 poteto-mode 并列共存、互不建立关系；两者共享 pstack 的手艺技能，统一通过 Paseo 或 rex-pack 选人与调用子代理（平台不可达时 poteto-mode 回落宿主内置子代理）；另加一份共用约定，一起装进 Claude Code、Codex、Pi、Gemini CLI、Antigravity 等 agent。">
   </picture>
 </p>
 
-[pstack](https://github.com/backnotprop/pstack) 里有两层东西：一个 agent 怎么把一件事做好的**手艺**，和谁来做、按什么步骤走、用哪个模型的**指挥**。
-本仓库留下手艺，把指挥换成 `owner-mode` 加 [Paseo](https://paseo.sh) 或 [rex-pack 账本版](https://github.com/lideming0815/rex-pack-ledger)，并继续跟着上游升级。
+本仓库 fork 自 [pstack](https://github.com/backnotprop/pstack)，让两套编排模式并列共存、互不建立关系：自有批次指挥 `owner-mode`，与收回的上游 Playbook 编排 `poteto-mode`（含 `arena`、`swarm`、`interrogate`、`figure-it-out` 等）。
+两者共享同一目录里的 pstack **手艺**技能，并统一通过 [Paseo](https://paseo.sh) 或 [rex-pack 账本版](https://github.com/lideming0815/rex-pack-ledger) 选人与调用子代理（平台不可达时，`poteto-mode` 自动回落到当前宿主内置子代理）。
 适用于 Claude Code、Codex、Pi、Gemini CLI、Antigravity 等支持 [Agent Skills](https://agentskills.io) 的工具。
 
 ## 里面有什么
@@ -16,15 +16,16 @@
 | 技能 | 作用 | 触发 |
 | --- | --- | --- |
 | [`owner-mode`](../skills/owner-mode/SKILL.md) | 仓库所有者：确认一批任务的目标与授权，组织实现和独立评审，按实际结果验收与交接 | 说“作为仓库所有者推进” |
-| [`setup-owner-stack`](../skills/setup-owner-stack/SKILL.md) | 设置协作平台或把[共用工程约定](../skills/setup-owner-stack/core.md)装进各家 agent 的全局规则文件 | 输入 `/setup-owner-stack` |
-| pstack 的手艺技能 | `how`、`why`、`blast-radius`、`no-prose`、24 条 `principle-*` 等，原样取自上游，各自的 `SKILL.md` 开头写了用途 | 输入 `/<技能名>`；`owner-mode` 遇到具体难题时按需查[原则索引](../skills/owner-mode/references/principles.md) |
+| [`poteto-mode`](../skills/poteto-mode/SKILL.md) | 上游 Playbook 编排：22 份单任务流程、`arena`、`swarm`、`interrogate`、`figure-it-out` 与原样 `worker.md`，优先按 [Rex/Paseo 映射](../docs/harness/rex-paseo.md) 选人与调度 | 输入 `/poteto-mode`、`/arena`、`/interrogate` 等 |
+| [`setup-owner-stack`](../skills/setup-owner-stack/SKILL.md) | 设置协作平台（`rex` / `paseo`）或把[共用工程约定](../skills/setup-owner-stack/core.md)装进各家 agent 的全局规则文件 | 输入 `/setup-owner-stack` |
+| pstack 的手艺技能 | `how`、`why`、`blast-radius`、`no-prose`、`tdd`、`teach`、24 条 `principle-*` 等，原样取自上游，各自的 `SKILL.md` 开头写了用途 | 输入 `/<技能名>`；`owner-mode` 按需查[原则索引](../skills/owner-mode/references/principles.md)，`poteto-mode` 同目录相对路径直读 |
 
-pstack 的指挥部分（`poteto-mode`、`setup-pstack`、`arena`、`swarm`、`interrogate` 等）不在这里，清单和理由见 [UPSTREAM.md](UPSTREAM.md#不取的上游内容)。
+`setup-pstack`、`automations` 与上游根目录 `README.md` 继续不取，模型与角色选择统一走 Paseo Profile 或 rex-pack 已配人选（清单与 4 处极克制上游改动见 [UPSTREAM.md](UPSTREAM.md)）。
 负责人、所有者、派单、轮次、收据这些协作用词的含义见[术语表](../GLOSSARY.md)。
 
 自有技能用中文写成。
-`owner-mode` 的派单只需准备一边：Paseo 用 Agent Profile，Rex 用 rex-pack worker 和可选的 Playbook。
-独立评审另开上下文，按风险和授权选择模型。
+`owner-mode` 与 `poteto-mode` 共用同一套平台和人选配置：Paseo 用 Agent Profile，Rex 用 rex-pack worker（按 `notes` 选人）。
+`owner-mode` 的独立评审另开上下文，按风险和授权选择模型；`poteto-mode` 平台不可达时回落宿主内置子代理。
 
 ## 安装
 
@@ -97,7 +98,7 @@ python3 .github/scripts/stack.py update        # 以后更新：拉取、补链�
 ## 与上游的关系
 
 本仓库 fork 自 [backnotprop/pstack](https://github.com/backnotprop/pstack)，后者是 `cursor/plugins/pstack` 的独立镜像，作者 Lauren Tan（poteto），MIT 许可。
-上游的内容在这里要么原样留着，要么整个不取，不做局部修改；上游的更新每周自动开成一个 PR，看过合入后才进 `main`。
-边界、不取的清单、分支和升级步骤见 [UPSTREAM.md](UPSTREAM.md)。
+上游内容默认原样留着，仅 4 个子代理入口文件做极克制改动指向 `docs/harness/rex-paseo.md`，其余不取内容整项删除；上游的更新每周自动开成一个 PR，看过合入后才进 `main`。
+边界、不取与克制改动清单、分支和升级步骤见 [UPSTREAM.md](UPSTREAM.md)。
 
 自有内容同样以 MIT 许可发布。

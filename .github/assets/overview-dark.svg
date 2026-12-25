@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="330" viewBox="0 0 960 330" role="img" aria-labelledby="title desc">
   <title id="title">owner-stack 与 pstack 的关系</title>
-  <desc id="desc">pstack 里有指挥和手艺两层。owner-stack 不取指挥（poteto-mode、模型配置、多模型编排），换成 owner-mode 加 Paseo 或 rex-pack；手艺（how、why、principle 等技能）原样保留，每周经 PR 跟上游；另加一份共用约定。技能和约定一起装进 Claude Code、Codex、Pi、Gemini CLI、Antigravity 等 agent。</desc>
+  <desc id="desc">owner-stack 让 owner-mode 与 poteto-mode 并列共存、互不建立关系；两者共享 pstack 手艺技能，统一通过 Paseo 或 rex-pack 选人与调用子代理（平台不可达时 poteto-mode 回落宿主内置子代理）；不取 setup-pstack 与 automations，每周经 PR 跟上游；另加一份共用约定。</desc>
   <style>
     .sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans', Helvetica, Arial, sans-serif; }
     .mono { font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', 'PingFang SC', 'Microsoft YaHei', monospace; }
@@ -27,25 +27,25 @@
   <text x="46" y="86" class="mono mfg" font-size="11" letter-spacing="1.4">上游</text>
   <text x="46" y="108" class="mono fg" font-size="15" font-weight="600">backnotprop/pstack</text>
   <rect x="44" y="122" width="230" height="58" rx="9" fill="none" stroke="#6b7380" stroke-dasharray="4 4"/>
-  <text x="58" y="142" class="sans off" font-size="11" font-weight="600" letter-spacing="1.5">指挥</text>
-  <text x="58" y="161" class="mono off" font-size="13" font-weight="600" text-decoration="line-through">poteto-mode</text>
-  <text x="58" y="174" class="sans off" font-size="10.5">步骤表、模型配置、多模型编排</text>
+  <text x="58" y="142" class="sans off" font-size="11" font-weight="600" letter-spacing="1.5">不取 · 模型配置与云端自动化</text>
+  <text x="58" y="161" class="mono off" font-size="13" font-weight="600" text-decoration="line-through">setup-pstack · automations</text>
+  <text x="58" y="174" class="sans off" font-size="10.5">本仓改用 Paseo / rex-pack 选人</text>
   <rect x="44" y="194" width="230" height="58" rx="9" fill="#151b24" stroke="#343b45"/>
-  <text x="58" y="214" class="sans mfg" font-size="11" font-weight="600" letter-spacing="1.5">手艺</text>
-  <text x="58" y="233" class="mono fg" font-size="13" font-weight="600">how · why · principle-*</text>
-  <text x="58" y="246" class="sans mfg" font-size="10.5">一个 agent 怎么把一件事做好</text>
+  <text x="58" y="214" class="sans mfg" font-size="11" font-weight="600" letter-spacing="1.5">编排与手艺</text>
+  <text x="58" y="233" class="mono fg" font-size="13" font-weight="600">poteto-mode · principle-*</text>
+  <text x="58" y="246" class="sans mfg" font-size="10.5">Playbook、多模型与工程手艺</text>
   <rect x="372" y="24" width="262" height="262" rx="12" fill="#151b24" stroke="#9a9dff" stroke-width="1.5"/>
   <text x="390" y="50" class="mono pri" font-size="11" letter-spacing="1.4">本仓库</text>
   <text x="390" y="72" class="mono fg" font-size="15" font-weight="600">lideming0815/owner-stack</text>
   <rect x="388" y="86" width="230" height="58" rx="9" fill="#151b24" stroke="#9a9dff" stroke-width="1.3"/>
   <rect x="388" y="86" width="230" height="58" rx="9" fill="#9a9dff1f"/>
-  <text x="402" y="106" class="sans pri" font-size="11" font-weight="600" letter-spacing="1.5">指挥 · 自有</text>
-  <text x="402" y="125" class="mono fg" font-size="13" font-weight="600">owner-mode</text>
-  <text x="402" y="138" class="sans mfg" font-size="10.5">组织协作：Paseo 或 rex-pack</text>
+  <text x="402" y="106" class="sans pri" font-size="11" font-weight="600" letter-spacing="1.5">双模式 · 零耦合共存</text>
+  <text x="402" y="125" class="mono fg" font-size="13" font-weight="600">owner-mode + poteto-mode</text>
+  <text x="402" y="138" class="sans mfg" font-size="10.5">统一走 Paseo / rex-pack 选人与调度</text>
   <rect x="388" y="152" width="230" height="58" rx="9" fill="#151b24" stroke="#343b45"/>
-  <text x="402" y="172" class="sans mfg" font-size="11" font-weight="600" letter-spacing="1.5">手艺 · 原样</text>
-  <text x="402" y="191" class="mono fg" font-size="13" font-weight="600">pstack 的技能</text>
-  <text x="402" y="204" class="sans mfg" font-size="10.5">上游文件不改，只整个取或不取</text>
+  <text x="402" y="172" class="sans mfg" font-size="11" font-weight="600" letter-spacing="1.5">共享手艺 · 克制适配</text>
+  <text x="402" y="191" class="mono fg" font-size="13" font-weight="600">how · why · arena · principle-*</text>
+  <text x="402" y="204" class="sans mfg" font-size="10.5">仅 4 处入口指到 rex-paseo.md</text>
   <rect x="388" y="218" width="230" height="58" rx="9" fill="#151b24" stroke="#9a9dff" stroke-width="1.3"/>
   <rect x="388" y="218" width="230" height="58" rx="9" fill="#9a9dff1f"/>
   <text x="402" y="238" class="sans pri" font-size="11" font-weight="600" letter-spacing="1.5">约定 · 自有</text>

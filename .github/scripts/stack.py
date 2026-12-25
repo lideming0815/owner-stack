@@ -69,6 +69,11 @@ def removed() -> list[str]:
     return [r[0] for r in table("不取的上游内容")]
 
 
+def patched() -> list[tuple[str, str, str]]:
+    """克制改动的上游文件：路径、改动范围、原因。"""
+    return [(r[0], r[1], r[2]) for r in table("克制改动的上游文件") if len(r) == 3]
+
+
 def is_removed(path: str) -> bool:
     return any(path == r or (r.endswith("/") and path.startswith(r)) for r in removed())
 
@@ -136,17 +141,39 @@ def check() -> int:
         changed[path] = mark[0]
     for path in lines(git("ls-files", "--others", "--exclude-standard")):
         changed[path] = "A"
+    patched_rows = patched()
+    patched_set = {path for path, _, _ in patched_rows}
     outside = sorted(
         f for f, mark in changed.items()
-        if f not in OWN_FILES and not any(f.startswith(p) for p in OWN_PATHS) and not (mark == "D" and is_removed(f))
+        if f not in OWN_FILES
+        and not any(f.startswith(p) for p in OWN_PATHS)
+        and not (mark == "D" and is_removed(f))
+        and not (mark == "M" and f in patched_set)
     )
     if outside:
-        problems.append("改到了自有路径以外的文件（上游文件要么原样留，要么列进“不取的上游内容”整个删）：\n  " + "\n  ".join(outside))
+        problems.append(
+            "改到了自有路径与克制改动清单以外的文件（上游文件默认原样留，确需改动须记入“克制改动的上游文件”，不要的列进“不取的上游内容”整个删）：\n  "
+            + "\n  ".join(outside)
+        )
     for path in removed():
         if (ROOT / path).exists():
             problems.append(f"“不取的上游内容”里的路径还在仓库里：{path}")
         if not exists_at(TRACK, path):
             problems.append(f"“不取的上游内容”里的路径上游已经没有了，从表里去掉：{path}")
+    for path, _, _ in patched_rows:
+        if path.endswith("/"):
+            problems.append(f"“克制改动的上游文件”只登记单个文件，不能填目录：{path}")
+            continue
+        if path in OWN_FILES or any(path.startswith(p) for p in OWN_PATHS):
+            problems.append(f"“克制改动的上游文件”不能包含自有路径：{path}")
+        if is_removed(path):
+            problems.append(f"同一路径不能同时在“不取的上游内容”与“克制改动的上游文件”里：{path}")
+        if not exists_at(TRACK, path):
+            problems.append(f"“克制改动的上游文件”里的路径上游已经没有了，从表里去掉：{path}")
+        elif not (ROOT / path).is_file():
+            problems.append(f"“克制改动的上游文件”里的文件不在仓库里：{path}")
+        elif changed.get(path) != "M":
+            problems.append(f"“克制改动的上游文件”里的文件与上游无差异，从表里去掉：{path}")
 
     upstream_skills = skills_at(TRACK)
     for name in OWN_SKILLS:
@@ -195,8 +222,11 @@ def check() -> int:
         return 1
     print(
         f"通过：与上游 {base[:7]} 相比，改动只在 {len(OWN_PATHS) + len(OWN_FILES)} 个自有路径内，"
-        f"另有 {len(removed())} 处上游内容整个不取；对照表 {len(rows)} 行的来源文件上游都在"
+        f"另有 {len(patched_rows)} 处克制改动的上游文件与 {len(removed())} 处不取的上游内容；"
+        f"对照表 {len(rows)} 行的来源文件上游都在"
     )
+    if patched_rows:
+        print("克制改动的上游文件：\n  " + "\n  ".join(f"{p}  ({scope})" for p, scope, _ in patched_rows))
     hits = dangling()
     if hits:
         print(f"留下的上游技能里有 {len(hits)} 处指向不取的技能（不改上游文件，仅供知情）：\n  " + "\n  ".join(hits))
@@ -235,6 +265,15 @@ def report(old: str, new: str) -> int:
         out += ["", "| 上游文件 | 变化 | 我们的落点 | 取了什么 |", "| --- | --- | --- | --- |"]
         out += [f"| `{p}` | {status[p]} | {o} | {w} |" for p, o, w in hit]
         out += ["", "逐行回看：落点要不要跟着改，在本 PR 里一起改。"]
+    else:
+        out.append("没有变化。")
+
+    out += ["", "### 克制改动的上游文件"]
+    hit_patched = [(p, scope, why) for p, scope, why in patched() if p in status]
+    if hit_patched:
+        out += ["", "| 上游文件 | 变化 | 改动范围 | 原因 |", "| --- | --- | --- | --- |"]
+        out += [f"| `{p}` | {status[p]} | {scope} | {why} |" for p, scope, why in hit_patched]
+        out += ["", "逐行回看：保留上游新语义并核对克制改动是否仍需保留。"]
     else:
         out.append("没有变化。")
 
