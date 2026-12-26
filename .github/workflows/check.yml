@@ -22,6 +22,7 @@ jobs:
       - name: 规则同步脚本
         run: python3 .github/scripts/test_sync.py
       - run: python3 .github/scripts/test_owner.py
+      - run: python3 .github/scripts/test_delegation.py
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -37,4 +38,5 @@ jobs:
       - run: /usr/bin/python3 --version
       - run: /usr/bin/python3 .github/scripts/test_sync.py
       - run: /usr/bin/python3 .github/scripts/test_owner.py
+      - run: /usr/bin/python3 .github/scripts/test_delegation.py
       - run: /usr/bin/python3 .github/scripts/stack.py check

@@ -68,7 +68,7 @@ jobs:
             git switch -q -c upstream-sync origin/main
           fi
           if ! python3 .github/scripts/stack.py merge "$NEW"; then
-            echo "::error::合入上游有冲突，且不在“不取的上游内容”里：按 UPSTREAM.md 的手动步骤在本地解决"
+            echo "::error::上游合并、补丁重放或交付检查失败：按 UPSTREAM.md 的手动步骤在本地解决"
             exit 1
           fi
 
@@ -76,7 +76,8 @@ jobs:
             echo
             echo "### 合入后的检查"
           } >> "$BODY"
-          for step in "边界:python3 .github/scripts/stack.py check" \
+          for step in "调度补丁:python3 .github/scripts/test_delegation.py" \
+                      "边界:python3 .github/scripts/stack.py check" \
                       "Codex 标记:python3 mirror-assets/codex-policy.py --check" \
                       "规则同步脚本:python3 .github/scripts/test_sync.py" \
                       "协作平台:python3 .github/scripts/test_owner.py" \
