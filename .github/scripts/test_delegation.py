@@ -16,8 +16,10 @@ class DelegationTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.repo = Path(temp.name).resolve()
-        self.env = dict(os.environ, HOME=str(self.repo), GIT_CONFIG_GLOBAL=os.devnull,
+        self.home = Path(temp.name).resolve()
+        self.repo = self.home / "repo"
+        self.repo.mkdir()
+        self.env = dict(os.environ, HOME=str(self.home), GIT_CONFIG_GLOBAL=os.devnull,
                         GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="Test", GIT_COMMITTER_NAME="Test",
                         GIT_AUTHOR_EMAIL="test@example.org", GIT_COMMITTER_EMAIL="test@example.org")
         self.git("clone", "-q", "--local", "--no-hardlinks", str(ROOT), ".")
@@ -36,10 +38,10 @@ class DelegationTest(unittest.TestCase):
     def test_install(self):
         dirs = (".codex/skills", ".claude/skills", ".pi/agent/skills", ".gemini/skills", ".gemini/config/skills")
         for d in dirs:
-            (self.repo / d).mkdir(parents=True)
+            (self.home / d).mkdir(parents=True)
         self.stack("link")
         for d in dirs:
-            entry = self.repo / d / "swarm/SKILL.md"
+            entry = self.home / d / "swarm/SKILL.md"
             self.assertTrue(entry.is_file())
             self.assertTrue((entry.parent / "../poteto-mode/references/delegation.md").is_file())
         for name in ("poteto-mode", "arena", "swarm", "interrogate"):
