@@ -16,11 +16,11 @@
 | 技能 | 作用 | 触发 |
 | --- | --- | --- |
 | [`owner-mode`](../skills/owner-mode/SKILL.md) | 仓库所有者：确认一批任务的目标与授权，组织实现和独立评审，按实际结果验收与交接 | 说“作为仓库所有者推进” |
-| [`poteto-mode`](../skills/poteto-mode/SKILL.md) | 上游 Playbook 编排：22 份单任务流程、`arena`、`swarm`、`interrogate`、`figure-it-out` 与原样 `worker.md`，优先按 [Rex/Paseo 映射](../docs/harness/rex-paseo.md) 选人与调度 | 输入 `/poteto-mode`、`/arena`、`/interrogate` 等 |
+| [`poteto-mode`](../skills/poteto-mode/SKILL.md) | 上游 Playbook 编排：22 份单任务流程、`arena`、`swarm`、`interrogate`、`figure-it-out` 与原样 `worker.md`，优先按 [Rex/Paseo 映射](../skills/poteto-mode/references/delegation.md) 选人与调度 | 输入 `/poteto-mode`、`/arena`、`/interrogate` 等 |
 | [`setup-owner-stack`](../skills/setup-owner-stack/SKILL.md) | 设置协作平台（`rex` / `paseo`）或把[共用工程约定](../skills/setup-owner-stack/core.md)装进各家 agent 的全局规则文件 | 输入 `/setup-owner-stack` |
-| pstack 的手艺技能 | `how`、`why`、`blast-radius`、`no-prose`、`tdd`、`teach`、24 条 `principle-*` 等，原样取自上游，各自的 `SKILL.md` 开头写了用途 | 输入 `/<技能名>`；`owner-mode` 按需查[原则索引](../skills/owner-mode/references/principles.md)，`poteto-mode` 同目录相对路径直读 |
+| pstack 的手艺技能 | `how`、`why`、`blast-radius`、`no-prose`、`tdd`、`teach`、24 条 `principle-*` 等，沿用上游方法，各自的 `SKILL.md` 开头写了用途 | 输入 `/<技能名>`；`owner-mode` 按需查[原则索引](../skills/owner-mode/references/principles.md)，`poteto-mode` 同目录相对路径直读 |
 
-`setup-pstack`、`automations` 与上游根目录 `README.md` 继续不取，模型与角色选择统一走 Paseo Profile 或 rex-pack 已配人选（清单与 4 处极克制上游改动见 [UPSTREAM.md](UPSTREAM.md)）。
+`setup-pstack`、`automations` 与上游根目录 `README.md` 继续不取，模型与角色选择统一走 Paseo Profile 或 rex-pack 已配人选（取舍和调度补丁见 [UPSTREAM.md](UPSTREAM.md)）。
 负责人、所有者、派单、轮次、收据这些协作用词的含义见[术语表](../GLOSSARY.md)。
 
 自有技能用中文写成。
@@ -32,15 +32,17 @@
 技能都在 `skills/` 下，用 [skills 命令行](https://skills.sh)安装：
 
 ```bash
-npx skills add lideming0815/owner-stack   # 在列表里选技能和 agent
+npx skills add lideming0815/owner-stack --skill '*'   # 全选技能，再选 agent
 npx skills update                         # 以后更新
 ```
 
-其他能从 GitHub 仓库安装 Agent Skills 的工具同样可用。
+使用 poteto-mode 或单独调用协作技能时，一起安装整套技能，保留同级目录和技能内的 references。
+只复制单个技能会缺少依赖。
+使用完整指南、宿主说明和仓库脚本时，按下方“本地开发”用克隆加软链。
 
 ### 首装与切换
 
-选择 `owner-mode` 和 `setup-owner-stack`，两端官方技能可以共存，由用户在客户端管理。
+仅使用所有者模式时，选择 `owner-mode` 和 `setup-owner-stack`，两端官方技能可以共存，由用户在客户端管理。
 原先用安装工具装了 `paseo-owner` 的，先核实新技能可用，再用原工具移除旧技能；开发软链更新后重跑 `stack.py link`。
 旧 `.paseo-owner/` 批次留在原处，续批仍核对原 Paseo 任务。
 
@@ -93,12 +95,14 @@ python3 .github/scripts/stack.py update        # 以后更新：拉取、补链�
 - 克隆当前检出的分支就是各家 agent 读到的版本，所以克隆留在 `main`，改动在单独的工作树里做：`git worktree add ../owner-stack-dev -b <分支>`。
 - `python3 .github/scripts/stack.py status` 看软链现状，`unlink` 撤销，`link claude codex` 只链指定的几家。
 - 提交前运行 `python3 .github/scripts/stack.py check` 和 `python3 .github/scripts/test_sync.py`。
+- 补丁重放与安装回归运行 `python3 .github/scripts/test_delegation.py`。
 - 平台与插件回归运行 `python3 .github/scripts/test_owner.py` 和 `node --test .github/scripts/test_worktree.mjs`（Node 24 以上）。
 
 ## 与上游的关系
 
 本仓库 fork 自 [backnotprop/pstack](https://github.com/backnotprop/pstack)，后者是 `cursor/plugins/pstack` 的独立镜像，作者 Lauren Tan（poteto），MIT 许可。
-上游内容默认原样留着，仅 4 个子代理入口文件做极克制改动指向 `docs/harness/rex-paseo.md`，其余不取内容整项删除；上游的更新每周自动开成一个 PR，看过合入后才进 `main`。
-边界、不取与克制改动清单、分支和升级步骤见 [UPSTREAM.md](UPSTREAM.md)。
+上游内容默认原样留着，调度差异集中记录在 [Git 补丁](upstream-patches/delegation.patch) 中。
+每周同步时在临时索引里重放补丁，核对交付内容后开 PR。
+边界、排除规则和补丁维护方法、分支和升级步骤见 [UPSTREAM.md](UPSTREAM.md)。
 
 自有内容同样以 MIT 许可发布。

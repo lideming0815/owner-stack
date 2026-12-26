@@ -38,7 +38,8 @@ flowchart LR
     H --> I[Verify]
 ```
 
-The panel comes from your [`/setup-pstack`](../../skills/setup-pstack/SKILL.md) configuration, and you can adjust it per task. Ask for more candidates when the decision matters, fewer when it doesn't:
+Select the panel using the [delegation guide](../../skills/poteto-mode/references/delegation.md).
+Ask for more candidates when the decision matters.
 
 ```text
 /arena this, 5 candidates. the cache key format is expensive to change later.

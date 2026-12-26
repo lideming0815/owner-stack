@@ -7,15 +7,15 @@
 pstack 里有两层东西：一个 agent 怎么把一件事做好的手艺，和谁来做、按什么步骤走、用哪个模型的编排。
 本仓库让 `owner-mode` 与 `poteto-mode` 并列共存、互不建立关系：两者共享手艺技能，统一通过 `rex-pack` 或 `paseo` 选人与调用子代理（平台不可达时，`poteto-mode` 回落到当前宿主内置子代理）。
 
-- 自有内容只在 `skills/owner-mode/`、`skills/setup-owner-stack/`、`docs/harness/rex-paseo.md`、`plugins/paseo-worktree-project/`、`plugins/rex-session-panel/`、`.github/` 和 `GLOSSARY.md`。
-- 上游内容默认原样留着；极少数需接入本仓平台调度的上游入口列进下面的“克制改动的上游文件”并保持最小改动；不需要的上游内容列进“不取的上游内容”整个删掉。
+- 自有内容只在 `skills/owner-mode/`、`skills/setup-owner-stack/`、`skills/poteto-mode/references/delegation.md`、`docs/harness/rex-paseo.md`、`plugins/paseo-worktree-project/`、`plugins/rex-session-panel/`、`.github/` 和 `GLOSSARY.md`。
+- 上游内容默认原样保留，调度差异由 Git 补丁记录，整项删除的内容列入下表。
 - 仓库里有什么，安装的人就装到什么：不想要的上游技能在这里删，不靠安装工具逐个关。
 
 `python3 .github/scripts/stack.py check` 守住这三条，每个 PR 都跑。
 rex-pack 用的是 [账本版](https://github.com/lideming0815/rex-pack-ledger)，在它自己的仓库里开发，不参与 pstack 同步，本仓库也不含它的代码。
 用哪个版本只记在安装脚本的 `PIN` 和 `TREE`（提交及其源码树）。
 更新时先推送到账本版并核实远端提交，再改这两个值。
-留下的上游技能里有几句话指向已不取的技能，检查会把它们列出来；这些句子不改，读到时跳过。
+
 
 ## 不取的上游内容
 
@@ -32,15 +32,23 @@ rex-pack 用的是 [账本版](https://github.com/lideming0815/rex-pack-ledger)�
 
 ## 克制改动的上游文件
 
-只登记确实需要接入本仓 `rex-pack` / `paseo` 调度的上游入口文件，每处改动保持最小，不在表外改任何上游文件。
-`stack.py check` 会放行并公示这里的差异，`stack.py report` 会在上游改动这些文件时单列提醒复核。
+下表记录四个主要调度入口，供同步报告说明改动意图。
+完整的逐行差异以 [调度补丁](upstream-patches/delegation.patch) 为准，包括独立技能、步骤表、子代理说明及宿主指南。
+Agent 只需读取交付文件和[调度规则](../skills/poteto-mode/references/delegation.md)。
 
 | 上游路径 | 改动范围 | 原因 |
 | --- | --- | --- |
-| `skills/poteto-mode/SKILL.md` | `Subagents` 与 `Harness` 入口增加 `docs/harness/rex-paseo.md` 路由说明 | 优先通过 `rex-pack` / `paseo` 选人与调用子代理，平台不可达时回落宿主内置子代理 |
-| `skills/arena/SKILL.md` | Phase A/C 增加 `docs/harness/rex-paseo.md` 指向 | 候选与跨厂商评委优先按 `notes` 从 `rex-pack` / `paseo` 已配人选选取 |
-| `skills/interrogate/SKILL.md` | Fan out 增加 `docs/harness/rex-paseo.md` 指向 | 评审者按 `notes` 选取，并按平台方式处理未提交改动 |
-| `skills/swarm/SKILL.md` | Phase A 增加 `docs/harness/rex-paseo.md` 指向 | worker 优先按 `notes` 从 `rex-pack` / `paseo` 已配人选选取 |
+| `skills/poteto-mode/SKILL.md` | Subagents 与 Harness | 统一选人、派单和回落 |
+| `skills/arena/SKILL.md` | Phase A 到 C | 候选人和跨厂商评委须符合角色限制 |
+| `skills/interrogate/SKILL.md` | Fan out | 选择评审者并保留未提交改动 |
+| `skills/swarm/SKILL.md` | Phase A/B | 并行任务按平台派单并隔离写入 |
+
+改动调度时，先审查相对上游共同祖先的文档差异，再执行 `python3 .github/scripts/stack.py patch`。
+默认只更新补丁已覆盖的文件，新增路径须显式给出，如 `python3 .github/scripts/stack.py patch skills/example/SKILL.md`。
+补丁不能修改技能元数据。
+复核补丁与交付文件并一起提交。
+`stack.py check` 在临时索引中重放补丁，逐文件比对内容和模式，检查调度引用和已淘汰的指令。
+未被补丁覆盖的上游文件仍须保持原样。
 
 ## 分支
 
@@ -53,10 +61,13 @@ rex-pack 用的是 [账本版](https://github.com/lideming0815/rex-pack-ledger)�
 1. `upstream` 工作流每周一把上游的 `main` 推到 `pstack` 分支；有新内容时在 `upstream-sync` 分支上运行 `stack.py merge`，开一个合入 `main` 的 PR。
    也可以在 Actions 页面手动触发。
 2. `stack.py merge` 合入上游提交时，“不取的上游内容”里的路径一律保持删除，包括上游在这些目录里新增的文件。
-   表外的冲突它不处理：工作流报错，由人在本地解决。
+   合入前在新上游版本上试放补丁，合入后按同一版本复核交付文件，通过后再提交。
+   试放冲突会在改变工作树前停止。
+   在独立同步分支手动合入新版上游，保留整项删除，逐处核对冲突并保留双方仍需的行为。
+   完成合并提交后重新生成和审查补丁，运行检查，通过后再推送。
 3. PR 正文是 `stack.py report` 的输出和合入后的检查结果：取用过的来源哪些变了、技能与步骤表的增减、触发方式的变化、可执行文件的变化。
 4. 逐条回看。
-   上游新增的技能默认进来；属于指挥的，在 `upstream-sync` 分支上把它加进“不取的上游内容”并删掉。
+   上游新增的技能默认保留，按“不取的上游内容”判断是否整项删除，并检查新增派单路径。
    落点要跟着改的，也推到这个分支上。
 5. 用“Create a merge commit”合入。
    压缩合并或变基会丢掉与上游的共同祖先，下一次更新会把全部上游内容重新当成改动。

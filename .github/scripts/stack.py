@@ -3,6 +3,7 @@
 
 用法：
   stack.py check                检查自有内容与上游内容的边界，不通过时退出码 1
+  stack.py patch [文件…]         重建调度补丁，新增路径须显式给出
   stack.py report <旧> <新>     用 Markdown 报告上游两个提交之间需要回看的变化
   stack.py merge <提交>         把上游的提交合进当前分支，不取的内容保持删除；清单外有冲突时退出码 1
   stack.py link [agent…]        把仓库里的全部技能软链进 agent 的技能目录（默认本机装了的每一家）
@@ -20,11 +21,14 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TRACK = "origin/pstack"
+PATCH = ROOT / ".github/upstream-patches/delegation.patch"
+GUIDE = "skills/poteto-mode/references/delegation.md"
 SOURCES = ROOT / ".github/UPSTREAM.md"
 # 自有路径只写在 UPSTREAM.md 的“自有内容只在”一行：以 / 结尾的是目录，其余是单个路径。
 OWN = re.findall(r"`([^`]+)`", next(
@@ -36,8 +40,8 @@ SCRIPT_EXT = {".py", ".sh", ".bash", ".zsh", ".mjs", ".cjs", ".js", ".ts", ".rb"
 IGNORED = {"__pycache__", ".DS_Store"}
 
 
-def git(*args: str, check: bool = True) -> str:
-    result = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+def git(*args: str, check: bool = True, env=None) -> str:
+    result = subprocess.run(["git", "-C", str(ROOT), *args], env=env, capture_output=True, text=True)
     if check and result.returncode:
         sys.exit(f"git {' '.join(args)} 失败：{result.stderr.strip()}")
     return result.stdout
@@ -82,23 +86,75 @@ def exists_at(ref: str, path: str) -> bool:
     return bool(git("ls-tree", "--name-only", ref, path.rstrip("/"), check=False).strip())
 
 
-def dangling() -> list[str]:
-    """留下的上游技能里，指向已不取技能的句子。"""
-    gone = [r.split("/")[1] for r in removed() if r.startswith("skills/")]
-    if not gone:
-        return []
-    names = "|".join(re.escape(n) for n in gone)
-    pattern = re.compile(rf"`/?({names})`|\*\*({names})\*\*|\.\./({names})/")
-    hits = []
-    for md in sorted((ROOT / "skills").glob("*/**/*.md")):
-        rel = md.relative_to(ROOT).as_posix()
-        if any(rel.startswith(p) for p in OWN_PATHS):
-            continue
-        for number, line in enumerate(md.read_text(encoding="utf-8").split("\n"), 1):
-            found = sorted({next(g for g in m.groups() if g) for m in pattern.finditer(line)})
-            if found:
-                hits.append(f"{rel}:{number}  {'、'.join(found)}")
-    return hits
+def owned(path: str) -> bool:
+    return path in OWN_FILES or any(path.startswith(p) for p in OWN_PATHS)
+
+
+def patch_paths() -> set[str]:
+    return {line.split("\t", 2)[2] for line in lines(git("apply", "--numstat", str(PATCH)))}
+
+
+def rebuild_patch(extra: list[str]) -> int:
+    base = git("merge-base", TRACK, "HEAD").strip()
+    paths = patch_paths() | set(extra)
+    for path in paths:
+        if not re.fullmatch(r"(skills|agents|docs)/[a-z0-9A-Z_./-]+\.md", path) or ".." in path:
+            sys.exit(f"需要相对仓库根目录的上游 Markdown 文件名：{path}")
+    diff = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color",
+               "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=M", "-U2", base,
+               "--", *sorted(paths))
+    if not diff:
+        sys.exit("没有可登记的上游文档改动")
+    PATCH.write_text(diff.replace("\n \n", "\n\n"), encoding="utf-8")
+    print(f"已生成 {PATCH.relative_to(ROOT)}，请审查补丁并运行 stack.py check")
+    return 0
+
+
+def replay(ref: str) -> dict[str, str]:
+    """隔离索引中重放补丁，返回各文件应交付的 blob ID。"""
+    expected = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
+        git("read-tree", ref, env=env)
+        git("apply", "--cached", "--whitespace=nowarn", str(PATCH), env=env)
+        for row in lines(git("diff-index", "--cached", "--raw", "--no-renames",
+                             "--no-abbrev", ref, env=env)):
+            meta, path = row.split("\t", 1)
+            before, after, original, blob, mark = meta[1:].split()
+            if (mark != "M" or before != after or after != "100644" or owned(path)
+                    or is_removed(path) or not re.fullmatch(r"(skills|agents|docs)/.+\.md", path)):
+                sys.exit(f"调度补丁只允许修改已有上游 Markdown 正文：{path}")
+            if path.endswith("/SKILL.md"):
+                old = git("cat-file", "blob", original).partition("\n---\n")[0]
+                new = git("cat-file", "blob", blob).partition("\n---\n")[0]
+                if old != new:
+                    sys.exit(f"调度补丁不能修改技能元数据：{path}")
+            expected[path] = blob
+    return expected
+
+
+def delivery_problems(entries: set[str]) -> list[str]:
+    problems = []
+    guide = ROOT / GUIDE
+    if not guide.is_file() or guide.is_symlink():
+        problems.append(f"缺少调度规则：{GUIDE}")
+    obsolete = re.compile(r"setup-pstack|pstack-models|claude-(?:opus|fable)-|gemini-\d+-neon|"
+                          r"inherit-parent|arena runners|interrogate reviewers|swarm workers|"
+                          r"run_in_background:|subagent_type:|/in-cloud\b", re.I)
+    for folder in ("skills", "agents", "docs"):
+        for md in sorted((ROOT / folder).rglob("*.md")):
+            if "node_modules" in md.parts:
+                continue
+            rel = md.relative_to(ROOT).as_posix()
+            content = md.read_text(encoding="utf-8")
+            for i, line in enumerate(content.splitlines(), 1):
+                hit = obsolete.search(line)
+                if hit:
+                    problems.append(f"残留旧调度规则：{rel}:{i} {hit.group()}")
+            links = re.findall(r"\[(?:delegation guide|子代理调度规则)\]\(([^)]*)\)", content, re.I)
+            if (rel in entries and not links) or any((md.parent / link).resolve() != guide for link in links):
+                problems.append(f"调度引用错误：{rel} -> {GUIDE}")
+    return problems
 
 
 def explicit_only(text: str) -> bool:
@@ -127,14 +183,14 @@ def show(ref: str, path: str) -> str:
     return git("show", f"{ref}:{path}", check=False)
 
 
-def check() -> int:
+def check(base: str = "") -> int:
     if subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--verify", "-q", TRACK], capture_output=True).returncode:
         sys.exit(f"找不到 {TRACK}，先运行 git fetch origin")
     problems = []
     if not OWN:
         problems.append(f"{SOURCES.relative_to(ROOT)} 里没有读到“自有内容只在”一行")
 
-    base = git("merge-base", TRACK, "HEAD").strip()
+    base = base or git("merge-base", TRACK, "HEAD").strip()
     changed = {}
     for line in lines(git("diff", "--name-status", "--no-renames", base)):
         mark, path = line.split("\t", 1)
@@ -143,39 +199,33 @@ def check() -> int:
         changed[path] = "A"
     patched_rows = patched()
     patched_set = {path for path, _, _ in patched_rows}
+    replayed = replay(base)
+    problems.extend(delivery_problems({p for p in replayed if p.endswith("/SKILL.md")}))
+    for path, blob in replayed.items():
+        file = ROOT / path
+        if (not file.is_file() or file.is_symlink() or file.stat().st_mode & 0o111
+                or git("hash-object", "--", path).strip() != blob):
+            problems.append(f"交付文件与补丁重放结果不一致：{path}")
     outside = sorted(
         f for f, mark in changed.items()
-        if f not in OWN_FILES
-        and not any(f.startswith(p) for p in OWN_PATHS)
+        if not owned(f)
         and not (mark == "D" and is_removed(f))
-        and not (mark == "M" and f in patched_set)
+        and not (mark == "M" and f in replayed)
     )
     if outside:
         problems.append(
-            "改到了自有路径与克制改动清单以外的文件（上游文件默认原样留，确需改动须记入“克制改动的上游文件”，不要的列进“不取的上游内容”整个删）：\n  "
+            "改到了自有路径与已登记补丁以外的文件（请复核上游差异或排除清单）：\n  "
             + "\n  ".join(outside)
         )
     for path in removed():
         if (ROOT / path).exists():
             problems.append(f"“不取的上游内容”里的路径还在仓库里：{path}")
-        if not exists_at(TRACK, path):
+        if not exists_at(base, path):
             problems.append(f"“不取的上游内容”里的路径上游已经没有了，从表里去掉：{path}")
-    for path, _, _ in patched_rows:
-        if path.endswith("/"):
-            problems.append(f"“克制改动的上游文件”只登记单个文件，不能填目录：{path}")
-            continue
-        if path in OWN_FILES or any(path.startswith(p) for p in OWN_PATHS):
-            problems.append(f"“克制改动的上游文件”不能包含自有路径：{path}")
-        if is_removed(path):
-            problems.append(f"同一路径不能同时在“不取的上游内容”与“克制改动的上游文件”里：{path}")
-        if not exists_at(TRACK, path):
-            problems.append(f"“克制改动的上游文件”里的路径上游已经没有了，从表里去掉：{path}")
-        elif not (ROOT / path).is_file():
-            problems.append(f"“克制改动的上游文件”里的文件不在仓库里：{path}")
-        elif changed.get(path) != "M":
-            problems.append(f"“克制改动的上游文件”里的文件与上游无差异，从表里去掉：{path}")
+    for path in sorted(patched_set - replayed.keys()):
+        problems.append(f"登记的调度入口没有对应补丁：{path}")
 
-    upstream_skills = skills_at(TRACK)
+    upstream_skills = skills_at(base)
     for name in OWN_SKILLS:
         if name in upstream_skills:
             problems.append(f"上游出现了与自有技能同名的技能：{name}")
@@ -214,38 +264,46 @@ def check() -> int:
     if not rows:
         problems.append(f"{SOURCES.relative_to(ROOT)} 里没有读到对照表")
     for path, ours, _ in rows:
-        if not exists_at(TRACK, path):
+        if not exists_at(base, path):
             problems.append(f"对照表里的来源文件上游已经没有了：{path}（落点：{ours}）")
 
     if problems:
         print("\n".join(problems))
         return 1
     print(
-        f"通过：与上游 {base[:7]} 相比，改动只在 {len(OWN_PATHS) + len(OWN_FILES)} 个自有路径内，"
-        f"另有 {len(patched_rows)} 处克制改动的上游文件与 {len(removed())} 处不取的上游内容；"
-        f"对照表 {len(rows)} 行的来源文件上游都在"
+        f"通过：与上游 {base[:7]} 相比，{len(OWN_PATHS) + len(OWN_FILES)} 个自有路径，"
+        f"{len(replayed)} 个文件与补丁重放一致，其中 {len(patched_rows)} 处克制改动的上游文件为调度入口，"
+        f"{len(removed())} 处上游内容不取，对照表 {len(rows)} 行来源均在"
     )
-    if patched_rows:
-        print("克制改动的上游文件：\n  " + "\n  ".join(f"{p}  ({scope})" for p, scope, _ in patched_rows))
-    hits = dangling()
-    if hits:
-        print(f"留下的上游技能里有 {len(hits)} 处指向不取的技能（不改上游文件，仅供知情）：\n  " + "\n  ".join(hits))
+    print("调度补丁覆盖文件：\n  " + "\n  ".join(sorted(replayed)))
     return 0
 
 
 def merge(ref: str) -> int:
     """合入上游提交。不取的路径上，上游的修改与新增一律保持删除；其余冲突留给人。"""
+    if git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False):
+        sys.exit("已有未完成的合并，请先处理")
+    if git("status", "--porcelain"):
+        sys.exit("请先保存工作树改动，再合入上游")
+    ref = git("rev-parse", "--verify", ref + "^{commit}").strip()
+    replay(ref)  # 先核对新版上游，补丁冲突时不改变工作树。
     result = subprocess.run(
         ["git", "-C", str(ROOT), "merge", "--no-ff", "--no-commit", ref], capture_output=True, text=True
     )
-    if not git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip():
+    pending = git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip()
+    if not pending:
         print((result.stdout + result.stderr).strip() or "没有可合入的内容")
         return result.returncode
+    if pending != ref or result.returncode not in (0, 1):
+        sys.exit(f"无法确认合入目标 {ref}，请检查合并状态：{result.stderr.strip()}")
     for path in removed():
         git("rm", "-r", "-f", "-q", "--ignore-unmatch", "--", path.rstrip("/"))
     left = lines(git("diff", "--name-only", "--diff-filter=U"))
     if left:
         print("合并有冲突，且不在“不取的上游内容”里，需要人工处理：\n  " + "\n  ".join(left))
+        return 1
+    if check(ref):
+        print("合入结果与上游补丁不符，请复核后提交，或运行 git merge --abort")
         return 1
     git("commit", "-q", "--no-edit", "-m", f"合入上游 {git('rev-parse', '--short', ref).strip()}")
     print(f"已合入上游 {git('rev-parse', '--short', ref).strip()}")
@@ -269,7 +327,10 @@ def report(old: str, new: str) -> int:
         out.append("没有变化。")
 
     out += ["", "### 克制改动的上游文件"]
-    hit_patched = [(p, scope, why) for p, scope, why in patched() if p in status]
+    entries = {p: (scope, why) for p, scope, why in patched()}
+    paths = patch_paths()
+    hit_patched = [(p, *entries.get(p, ("调度补丁", "复核上游流程与选人规则")))
+                   for p in sorted(paths & status.keys())]
     if hit_patched:
         out += ["", "| 上游文件 | 变化 | 改动范围 | 原因 |", "| --- | --- | --- | --- |"]
         out += [f"| `{p}` | {status[p]} | {scope} | {why} |" for p, scope, why in hit_patched]
@@ -459,6 +520,8 @@ def status(remove: bool = False) -> int:
 
 def main() -> int:
     args = sys.argv[1:]
+    if args and args[0] == "patch":
+        return rebuild_patch(args[1:])
     if args == ["check"]:
         return check()
     if len(args) == 3 and args[0] == "report":
