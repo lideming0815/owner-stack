@@ -13,10 +13,11 @@
 - CLI `paseo run` 对应 `--provider`、`--model`、`--mode`、`--thinking`。
   0.21.6 无法直接传齐系统提示和 features；缺任何必要设置就用能完整表达的授权入口，否则暂停。
 
-1. 固定 `serverId`，CLI 全程使用同一 `--host` 或 `PASEO_HOME`。
+1. 固定 `serverId`，在执行示例和等待脚本的环境中只导出目标 `PASEO_HOST` 或 `PASEO_HOME`，不能只给探测命令加 `--host`。
    在执行端核实主检出和真实候选目录，按主仓找唯一 `projectId`，按项目和目录复用 `workspaceId`，同名不算证据。
    用 `inspect_workspace` 及项目清单核实归属；0.21.6 的 `workspace ls` 只有项目显示名，不能单独证明项目 ID。
    CLI 示例用 `project ls` 复核显示名唯一且对应已确认的 ID，重名时改查能直接返回归属的入口。
+   找已有目录时也查 `workspace ls --background`，仅后台可见的 Workspace 不能假定 `run --workspace` 能找到，先停下核对，不重复创建。
 2. 已有外部树尚未登记且获准登记时，用 `create_workspace(isolation: local, path, projectId)` 或 `paseo workspace create --isolation local --path "$ticket_dir" --project "$project" --json`。
    不能假设 MCP 会触发 CLI 的归组插件；创建后复查实际项目和路径，缺失、错归或多解都先停，不再建一个。
 3. 独立评审在冻结的原 Workspace 另开 Agent，核对 HEAD、暂存、未暂存和范围内未跟踪文件，不启动第二个写入者。
@@ -34,11 +35,12 @@ MCP 传目标 `serverId`、`workspaceId`、`title`、`labels: { ticket: <票号>
   set -eu
   : "${project:?}" "${server:?}" "${workspace:?}"
   case ${ticket_dir:?} in /*) ;; *) exit 1 ;; esac
+  test -f "$brief"
   test -s "$brief"
   prompt=$(cat "$brief")
   daemon=$(paseo daemon status --json)
   printf '%s\n' "$daemon" | jq -e --arg s "$server" '.connectedDaemon == "reachable" and .serverId == $s' >/dev/null
-  spaces=$(paseo workspace ls --background --json)
+  spaces=$(paseo workspace ls --json)
   name=$(printf '%s\n' "$spaces" | jq -er --arg w "$workspace" --arg d "$ticket_dir" '
     [.[] | select(.workspaceId == $w)] | select(length == 1 and .[0].cwd == $d) | .[0].project | select(length > 0)') ||
     { echo '无法确认 Workspace 和候选目录' >&2; exit 1; }

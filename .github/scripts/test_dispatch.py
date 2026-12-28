@@ -32,7 +32,9 @@ class DispatchTest(unittest.TestCase):
 case "$1 $2" in
   'daemon status') echo '{"serverId":"host","connectedDaemon":"reachable"}';;
   'project ls') echo "${projects:-[]} ";;
-  'workspace ls') printf '[{"workspaceId":"review","project":"demo","cwd":"%s"}]' "$HOME/candidate A";;
+  'workspace ls')
+    if [ "$background" = yes ] && [ "$3" != --background ]; then echo '[]'; exit 0; fi
+    printf '[{"workspaceId":"review","project":"demo","cwd":"%s"}]' "$HOME/candidate A";;
   'cleanup '*) touch "$HOME/rex-cleanup"; exit 1;;
   'permit ls') echo '[]';;
   'ls '*) printf '[{"id":"agent","workspaceId":"%s","status":"idle","waitingOn":0}]' "${actual:-review}";;
@@ -82,7 +84,7 @@ esac
                         flags = {'--workspace': 'review', '--title': 'A review 2', '--label': 'ticket=A',
                                  '--provider': 'pi', '--model': 'm', '--mode': 'plan', '--thinking': 'high'}
                         invalid = [dict(server='wrong'), dict(workspace='other'), dict(project=''),
-                                   dict(project='other'), dict(projects='[]'),
+                                   dict(project='other'), dict(projects='[]'), dict(background='yes'),
                                    dict(projects='[{"projectId":"main","name":"demo"},{"projectId":"other","name":"demo"}]')]
                     args = self.dispatch(code, True)
                     for flag, value in flags.items():
@@ -91,7 +93,13 @@ esac
                                       '--new-workspace', '--cwd'} & set(args))
                     if platform == 'paseo':
                         self.assertEqual(args[-1], self.brief.read_text())
-                    for case in [*invalid, dict(title=''), dict(ticket_dir='.'), dict(brief='missing')]:
+                    else:
+                        alias = self.root / mode / 'alias'
+                        alias.symlink_to(self.work, target_is_directory=True)
+                        self.assertEqual(self.dispatch(code, True, ticket_dir=str(alias) + '/'), args)
+                        alias.unlink()
+                    for case in [*invalid, dict(title=''), dict(ticket_dir='.'), dict(brief='missing'),
+                                 dict(brief=str(self.work))]:
                         self.assertEqual(self.dispatch(code, False, **case), [], case)
                     for case in (dict(timeout='yes'), dict(actual='other')):
                         self.assertTrue(self.dispatch(code, False, **case))

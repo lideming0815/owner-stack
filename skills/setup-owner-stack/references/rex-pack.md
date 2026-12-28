@@ -33,7 +33,8 @@ CLI 示例用 `jq`，`session` 和 `parent` 填完整 ID，`brief` 指向可读�
   command -v jq >/dev/null
   case ${session:?} in session:?*) ;; *) exit 1 ;; esac
   case ${parent:?} in block:?*) ;; *) exit 1 ;; esac
-  case ${ticket_dir:?} in /*) test -d "$ticket_dir" ;; *) exit 1 ;; esac
+  case ${ticket_dir:?} in /*) ticket_dir=$(cd -P "$ticket_dir" && pwd -P) ;; *) exit 1 ;; esac
+  test -f "$brief"
   test -s "$brief"
   job=$(rex-pack launch --session "$session" --block "$parent" -d "$ticket_dir" \
     -w "${worker:?}" --label "${title:?}" -f "$brief")
