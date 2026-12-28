@@ -6,15 +6,24 @@ import sys
 import time
 
 
+def paseo(*args):
+    return json.loads(subprocess.check_output(['paseo', *args, '--json'], timeout=30))
+
+
 def query(*args):
-    output = subprocess.check_output(['paseo', *args, '--json'], timeout=30)
-    rows = json.loads(output)
+    rows = paseo(*args)
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ValueError('unexpected Paseo list')
     return rows
 
 
-def poll(ids):
+def poll(ids, location):
+    if location:
+        server, workspace = location
+        daemon = paseo('daemon', 'status')
+        if not server.strip() or not workspace.strip() or not isinstance(daemon, dict) or (
+                daemon.get('connectedDaemon'), daemon.get('serverId')) != ('reachable', server):
+            raise ValueError(f'cannot confirm Paseo target {server}/{workspace}')
     agents = query('ls', '--all', '--global')
     pending = query('permit', 'ls')
     events = {}
@@ -24,6 +33,8 @@ def poll(ids):
             raise ValueError(f'{target}: {len(matches)} matches')
         agent = matches[0]
         identity = agent['id']
+        if location and (target != identity or agent.get('workspaceId') != workspace):
+            raise ValueError(f'cannot confirm {target} in {server}/{workspace}')
         if agent.get('archivedAt') or agent['status'] not in ('running', 'idle'):
             raise ValueError(f'{identity}: archived or {agent["status"]}')
         for request in pending:
@@ -41,11 +52,12 @@ def poll(ids):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--once', action='store_true')
+    parser.add_argument('--target', nargs=2, metavar=('SERVER', 'WORKSPACE'))
     parser.add_argument('ids', nargs='+')
     args = parser.parse_args()
     counts = {}
     while True:
-        events = poll(args.ids)
+        events = poll(args.ids, args.target)
         if args.once:
             print(*events.values(), sep='\n')
             return

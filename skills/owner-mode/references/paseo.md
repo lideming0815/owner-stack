@@ -1,20 +1,21 @@
-# Paseo
+# Paseo 批次
 
-先按 `paseo` 技能核实目标 Host、主仓库 Project 和已存在的 Workspace。
-记录 serverId、projectId、workspaceId、agentId；命令始终使用同一 daemon，本机非默认目录显式设置 `PASEO_HOME`。
-每次派单前重新 `list_profiles`，按 notes 选择角色，展开为 `create_agent` 参数并带 `labels: { ticket: <票号> }`。
-没有 MCP 时用 `paseo run --workspace <id> --label ticket=<票号> --provider <提供方> --model <模型> --no-wait --json <任务>`；CLI 可连接不代表能读 Profile，缺选人依据时请负责人定。
+派单和接手前，先读相对本页的 `../../setup-owner-stack/references/paseo.md`，按它选人、定位、派发、查回执和收尾。
+缺页先补齐同级技能，不运行配置命令。
+把核实的 Host、Project、Workspace、Agent 完整 ID 和本轮输入位置留在看板，`ticket` 填票号。
 
-获准建树时用 `create_workspace` 的 `isolation: worktree`、`mode: branch-off`，`baseBranch` 指向已核实的基线。
-外部工作树优先走 `paseo workspace create --isolation local --path <目录>`，确认插件正在该 Host 运行，否则显式传 `--project <主项目ID>`。
-0.21.1 的本机 MCP `create_workspace` 目录路径绕过插件，必须显式指定主项目或改用 CLI。
+用目标 Host 的 MCP 选人、核实项目和工作区、派单并核对返回的 Agent，只有 CLI 能连时暂停派单。
+站内派完结束回合等通知，不轮询。
+站外的 CLI 脚本只观察已有任务，不负责选人或派单；在已固定目标 daemon 的环境里，按 Workspace 分组后台运行：
 
-所有者自己就在 Paseo 里运行时，派完结束回合等通知，不轮询：完成、报错、提问和要权限都会通知，后台还没做完时通知里会写明，做完再通知一次。
-例外是 Codex 执行者自带的子代理，Paseo 看不见它还在跑。
-不在 Paseo 里时，后台运行 `python3 <技能目录>/scripts/wait_agents.py <完整ID>…`，`--once` 只取一次快照；不用 `paseo wait`，它会在后台还没做完时提前返回。
-它读 `paseo ls --json` 的 `status`、`waitingOn` 和可选的 `backgroundWork.count`，以及 `paseo permit ls --json` 的 `agentId`、`id`、`name`；Paseo 升级后先核对这些字段。
-出现 `ASK` 或 `PERMIT` 时读 `paseo logs <id> --json` 和 `paseo permit ls --json`，区分问题和权限，按授权答复后核对是否生效。
-提问可在运行中出现，答复后条目也可能滞留；按请求 ID 对账，不能看到过就忽略，也不要重复答复。
-`ERR`、非零退出或未知状态先核实；连续四次空闲只报 `IDLE`，不认作完成。
-用本轮日志中的最终答复作唯一收据；保存后才向原人 `paseo send`，独立评审和验收另开会话。
-只归档获准的 Workspace，托管工作树可能被删除，外部树可能保留；不顺手归档主控或删除分支。
+```sh
+python3 "$skill/scripts/wait_agents.py" --target "$server" "$workspace" "$id"
+```
+
+可追加同一 Workspace 的其他完整 Agent ID；`--once` 只取一次快照。
+每轮核对 daemon、Workspace 和 Agent；`ERR` 或非零退出先查原任务。
+`ASK`、`PERMIT` 先核对日志和请求 ID，答复后条目可能滞留，不重复答复。
+连续四次空闲只报 `IDLE`；`paseo wait` 可能早于后台任务返回，Codex 内部子代理也可能不可见。
+
+完成报告按[收据说明](receipts.md)带 `--paseo-round` 关联原始输入，保存后再决定是否向原人返工。
+独立评审和验收另开 Agent；归档前另走批次归档检查。
