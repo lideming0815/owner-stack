@@ -189,6 +189,8 @@ def main():
     record.add_argument('--name', type=component, required=True)
     record.add_argument('--source', type=Path, help='rex 批次省略时按任务 ID 向 rex-pack 取本轮报告')
     record.add_argument('--expected-head')
+    record.add_argument('--paseo-round', nargs=4, metavar=('SERVER', 'PROJECT', 'WORKSPACE', 'INPUT'),
+                        help='记录已核实的 Paseo 来源和本轮输入标识，不代查日志')
     for command in (start, commands.add_parser('show'), record):
         command.add_argument('batch', type=component)
     args = parser.parse_args()
@@ -230,15 +232,25 @@ def main():
         head = git('rev-parse', 'HEAD')
         if args.expected_head and args.expected_head != head:
             sys.exit('HEAD 与预期不符')
+        saved = receipts(current)
+        if args.paseo_round:
+            if platform != 'paseo' or not args.source or not all(value.strip() for value in args.paseo_round):
+                sys.exit('--paseo-round 需要 Paseo 批次、完整来源和 --source')
+            server, project, workspace, prompt = args.paseo_round
+            for name, previous in saved.items():
+                if (previous.get('serverId'), previous['task'], previous.get('round')) == (server, args.task, prompt):
+                    sys.exit(f'这一轮已收在 {name}.json')
         if args.source:
             raw, origin = args.source.read_bytes().decode('utf-8'), dict(source=str(args.source.resolve()))
+            if args.paseo_round:
+                origin.update(serverId=server, projectId=project, workspaceId=workspace, round=prompt)
         elif platform == 'rex':
             raw, origin = rex_report(args.task, work, current)
         else:
             sys.exit('paseo 批次需要 --source')
         if not raw.strip() or not args.task.strip():
             sys.exit('缺少原始报告或任务 ID')
-        count = 1 + sum(entry['task'] == args.task for entry in receipts(current).values())
+        count = 1 + sum(entry['task'] == args.task for entry in saved.values())
         entry = dict(platform=platform, task=args.task, cwd=work, branch=git('branch', '--show-current'),
                      head=head, **origin, raw=raw)
         with (current / (args.name + '.json')).open('x', encoding='utf-8') as output:
@@ -246,7 +258,7 @@ def main():
         if 'changed' in entry:
             files = entry['changed']
             print('本轮改动:', '未知，请自己核对差异' if files is None else ', '.join(files) or '无')
-        if 'round' in entry:
+        if platform == 'rex' and 'round' in entry:
             close_pane(args.task, entry['round'])
         if count > 1:
             print(f'这是该任务收下的第 {count} 份报告。还没收拢就先查历次修复共同依赖的前提，再决定改设计、换人或按授权拆出。')

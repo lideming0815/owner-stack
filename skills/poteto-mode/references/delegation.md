@@ -16,12 +16,16 @@
 - 所选平台未装、未启或被环境阻断时，使用宿主提供的子代理并说明回落原因和能力限制。
   宿主也不支持派单时自行依次完成可执行的步骤，明确列出未完成的并行竞赛和独立评审。
 
-## 选人
+## 选人和平台操作
 
-每次派单前读取当前名单。
-Rex 用 `rex-pack workers --configured` 或对应 MCP 工具，按 `name` 和 `notes` 选人，传 worker ID。
-Paseo 用 `list_profiles`，按 `notes` 选取 Profile，展开为 `create_agent` 或 `paseo run` 参数。
-采用人选自身的模型和推理设置，按任务难度、专业能力和所需工具匹配。
+选定平台后，主代理和嵌套派单者都先读对应文件，路径相对本页。
+只读接入规则，不执行安装、同步或切换配置。
+
+- Rex 读 `../../setup-owner-stack/references/rex-pack.md`。
+- Paseo 读 `../../setup-owner-stack/references/paseo.md`。
+
+按该页核实人选、真实位置和权限，再派发、核对回执、处理阻塞与收尾。
+缺页、目标不明或无法表达所选配置都不是平台不可达，暂停受影响的派单。
 宿主回落时沿用宿主可用配置。
 
 不得派给明确禁止承担该职责的人选，尤其要区分调研、写代码、判断和验收。
@@ -41,16 +45,7 @@ Paseo 用 `list_profiles`，按 `notes` 选取 Profile，展开为 `create_agent
   直接执行 playbook 的委派任务还须要求先读同目录的 `SKILL.md` 全文及 Principles。
   随后写明目标、基线、范围、交付物与验证方式。
 - 并行写入或嵌套派单时隔离工作树或输出目录，明确起点和可写范围。
-  Rex 用 `rex-pack launch --worktree`，Paseo 可创建 `isolation: worktree` 的工作区。
-  审查未提交修改时，新工作树默认不含脏改动。
-  只读检查可直接指向当前工作区并核对前后状态，需要写复现文件时先准备独立副本，带上暂存、未暂存和范围内的未跟踪文件。
-- 通过 MCP 派单时，Rex 的 `launch` 显式传入目标工作区的绝对路径 `dir`，以 `wait` 和 `result` 核对结果。
-  Paseo 通过 `create_agent` 绑定目标工作区，站外通过 `get_agent_status` 和 `get_agent_activity` 核对结果。
-- 使用 CLI 时，Rex 窗格内用 `rex-pack launch -w <id>`，窗格外指定 `--session <id> --tab`、`--session <id> --block <block:UUID>` 或 `--new-session`，也可经 HTTP MCP。
-  保存任务 ID，并发启动后用 `rex-pack wait <job...>` 和 `rex-pack result <job>` 核对结果。
-- Paseo 站内派单后等通知，站外使用 CLI 时用 `paseo run --workspace <id> ... --no-wait --json`。
-  记录完整 agent ID，通过 `paseo ls --json`、`paseo logs` 和 `paseo permit ls --json` 核对后台任务和最终答复。
-  空闲状态不能证明任务完成。
-- 遇到提问先核对请求 ID 和授权，按平台机制答复，权限审批和保密输入交给人。
-  核验并整合成果后才按显式 ID 用 `rex-pack cleanup <job>` 或归档获准的 Paseo 工作区。
-  保留未经确认的文件和未整合成果。
+  只读评审另开对话看同一冻结候选，核对前后状态；需要写复现文件时先准备独立副本，带上暂存、未暂存和范围内的未跟踪文件。
+- 回报留在本次工作记录，关联目标、原生 ID、本轮输入、原文和候选版本，主代理自己核实验收证据。
+  返工默认新对话，交接原简报、历次指令、报告和实际候选；只有难以移交的状态还在原人处时才续发。
+  旧任务是否还在写不明时，先找回原任务，不因超时回落或重派。
