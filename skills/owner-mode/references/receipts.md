@@ -13,7 +13,8 @@ python3 "$skill/scripts/batch.py" record "$batch" --task "$id" --name "$name" --
   --paseo-round "$server" "$project" "$workspace" "$input" --expected-head "$sha"
 ```
 
-脚本保留这些来源，拒绝同一 Host、Agent 和输入的重复收据，不代查 Paseo 日志。
+脚本保留这些来源，不代查 Paseo 日志。
+同一批次的查重和写入在同一把锁内完成；即使并发使用不同文件名，同一 Host、Agent 和输入也只能收一次。
 
 Rex 完成后直接收原生报告：
 

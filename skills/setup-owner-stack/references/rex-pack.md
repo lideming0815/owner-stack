@@ -1,10 +1,12 @@
 # 在 Rex 派单
 
-直接读本页，不运行安装或同步命令。
+标准入口是 rex-pack CLI，主代理和嵌套派单都用 `launch -f` 传简报文件。
+MCP 连接只能说明服务可达，正文派单不会把简报路径记入账本。
+缺 CLI、目标位置或选人依据时暂停该单并说明缺项，不自动改用 MCP 或运行安装命令。
 
 ## 选人和定位
 
-每次新派先读 `rex-pack workers --configured` 或对应 MCP 名单，按指定人选、`name` 和 `notes` 核对职责，用 `id` 派单。
+每次新派都重新运行 `rex-pack workers --configured`，按指定人选、`name` 和 `notes` 核对职责，用 `id` 派单。
 核对 provider、模型、推理、速度和审批设置，按实际通道判断能否提问、纠偏和重开。
 名单不证明已登录，Pi 的登录阻塞要看窗格。
 缺依据、无人胜任或能力冲突就暂停该单，不换通道规避，不自行覆盖配置、增加 `--trust` 或 `--trust-hooks`。
@@ -23,7 +25,7 @@
 
 ## 派到已核实的目录
 
-MCP `launch` 也显式给 `session`、`block`、`dir`、`worker`、`label` 和任务，不让 HTTP 服务自行开空间。
+先按本次编排要求保存简报，使用执行端可读的文件路径，不把简报正文当作文件路径传递。
 标题写票号、用途和轮次，不改简报首行。
 CLI 示例用 `jq`，`session` 和 `parent` 填完整 ID，`brief` 指向可读的任务文件。
 
@@ -46,6 +48,7 @@ CLI 示例用 `jq`，`session` 和 `parent` 填完整 ID，`brief` 指向可读�
 ```
 
 保留 Job ID 和 `command_id`，对照回执的实际人选、配置、目录、`worker_session`、`worker_parent` 与任务状态。
+用 `rex-pack log --job "$id" --json` 核对 `job.launch.detail.brief` 指向本次简报，缺失时按原 ID 对账，不补发。
 启动中断、回执不符或缺 ID 时，先按标题、时间、简报和目录查 `rex-pack ls --all`、`rex-pack log --all --json` 和原 Job；显式定位不靠 `recover` 代领。
 未确认原写入者停止，不重派、不切平台。
 

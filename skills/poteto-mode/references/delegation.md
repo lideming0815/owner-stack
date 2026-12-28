@@ -9,11 +9,11 @@
 已设 `rex` 或 `paseo` 时只探测首选平台，未设置时依次探测 Rex 和 Paseo，取第一个可达的平台。
 宿主窗口外也要探测实际连接。
 
-- Rex 可通过已连接的 rex-pack MCP，或可执行的 `rex-pack` 和能连上服务的 `rex --autostart=false session ls --json` 使用。
+- Rex 用 `rex --autostart=false session ls --json` 探测服务；标准派单需要 rex-pack CLI 和简报文件，只有 MCP 连接不能替代。
   macOS 的外部终端可临时将 `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS` 加入 PATH 后再探测。
-- Paseo 可通过已连接的 Paseo MCP，或在目标 daemon 上用 `paseo daemon status --json` 核实 `connectedDaemon` 为 `reachable`。
-  后续操作保持同一个 Host、daemon 和工作区。
-- 所选平台未装、未启或被环境阻断时，使用宿主提供的子代理并说明回落原因和能力限制。
+- Paseo 用目标 Host 的 MCP 探测并派单；`paseo daemon status --json` 的 `connectedDaemon: reachable` 仅证明服务可达。
+- 平台可达但标准入口缺失时暂停该单，不自动改走其他接口、平台或宿主。
+  只有确认平台不可达时，才使用宿主提供的子代理并说明回落原因和能力限制。
   宿主也不支持派单时自行依次完成可执行的步骤，明确列出未完成的并行竞赛和独立评审。
 
 ## 选人和平台操作
@@ -24,7 +24,7 @@
 - Rex 读 `../../setup-owner-stack/references/rex-pack.md`。
 - Paseo 读 `../../setup-owner-stack/references/paseo.md`。
 
-按该页核实人选、真实位置和权限，再派发、核对回执、处理阻塞与收尾。
+主代理和嵌套派单都按该页的标准入口核实人选、真实位置和权限，再派发、核对回执、处理阻塞与收尾。
 缺页、目标不明或无法表达所选配置都不是平台不可达，暂停受影响的派单。
 宿主回落时沿用宿主可用配置。
 

@@ -1,33 +1,64 @@
 # 在 Paseo 派单
 
-直接读本页，不运行安装或同步命令。
+主代理和嵌套派单都以 MCP 为标准入口。
+服务可达但入口、选人依据或必要配置缺失时，暂停该单并说明缺项，不猜模型、不降配、不自动换入口。
 
-## 选人和定位
+## MCP 选人、定位和派发
 
-每次新派在目标 Host 读 `list_profiles` 的全部 `notes`，核对指定人选、职责、工具、运行权限与任务边界。
-没有合格人选、只有 CLI 读不到依据或配置与任务冲突时，暂停该单，请负责人补齐或明确指定合格配置，不猜模型、不换通道绕过。
-运行权限不授予任务权限；把本次读写范围写进简报。
-
-- MCP `create_agent` 用 `provider/model`，把已配置的 `modeId`、`thinkingOptionId`、`systemPrompt` 放进 `settings`，`options` 放进 `settings.features`，未设项省略。
-  不传 Profile 名代替配置。
-- CLI `paseo run` 对应 `--provider`、`--model`、`--mode`、`--thinking`。
-  0.21.6 无法直接传齐系统提示和 features；缺任何必要设置就用能完整表达的授权入口，否则暂停。
-
-1. 固定 `serverId`，在执行示例和等待脚本的环境中只导出目标 `PASEO_HOST` 或 `PASEO_HOME`，不能只给探测命令加 `--host`。
-   在执行端核实主检出和真实候选目录，按主仓找唯一 `projectId`，按项目和目录复用 `workspaceId`，同名不算证据。
-   用 `inspect_workspace` 及项目清单核实归属；0.21.6 的 `workspace ls` 只有项目显示名，不能单独证明项目 ID。
-   CLI 示例用 `project ls` 复核显示名唯一且对应已确认的 ID，重名时改查能直接返回归属的入口。
-   找已有目录时也查 `workspace ls --background`，仅后台可见的 Workspace 不能假定 `run --workspace` 能找到，先停下核对，不重复创建。
-2. 已有外部树尚未登记且获准登记时，用 `create_workspace(isolation: local, path, projectId)` 或 `paseo workspace create --isolation local --path "$ticket_dir" --project "$project" --json`。
-   不能假设 MCP 会触发 CLI 的归组插件；创建后复查实际项目和路径，缺失、错归或多解都先停，不再建一个。
+1. 固定目标 `serverId`，每次新派都在该主机的 MCP 连接上调用 `list_profiles({})`，读全部 `notes`。
+   0.21.6 的名单取自当前 daemon，不能靠传 `serverId` 查询另一台主机的人选。
+   核对职责、工具、额度与授权，找不到合格人选就停；运行权限不授予任务权限，读写范围写进简报。
+2. 在执行端核实主检出和候选绝对目录，按主仓确认唯一 `projectId`，用 `list_workspaces` 指定 `serverId`、`cwd` 和 `includeBackground: true` 查已有工作区。
+   `hasMore` 为真时缩小范围或补查完整清单，不能据截断结果认定未登记。
+   仅当外部树尚未登记且获准登记时，调用 `create_workspace`，显式给 `serverId`、`isolation: local`、`path` 和主仓的 `projectId`，不依赖插件推断。
+   新建和复用都要用 `inspect_workspace({serverId, workspaceId})` 核对主机、项目 ID、工作区 ID 和目录，缺失、错归或多解就停，不再建一个。
 3. 独立评审在冻结的原 Workspace 另开 Agent，核对 HEAD、暂存、未暂存和范围内未跟踪文件，不启动第二个写入者。
    写入隔离按授权准备带齐候选的副本；确需从提交新建托管树才用 `isolation: worktree`、`mode: branch-off` 和已核实的 `baseBranch`，不指望自动带入未提交内容。
+4. 用 `create_agent` 传完整人选设置和 `initialPrompt`，标题写票号、用途和轮次，不改简报首行。
+   下列 `jq -e` 过滤器只生成或核对 MCP 请求，不发送任务。
+   `target` 是事前核实的 `{serverId, projectId, workspaceId, cwd}`，`inspection` 是检查返回的 `structuredContent`，`profileHost` 是名单来源主机 ID，`profile` 是选中的完整原项。
+   另给 `title`、`ticket`、`brief` 字符串；只有生成唯一请求才调用一次，不把 Profile 名当参数。
 
-## 派到已核实的 Workspace
+```jq
+def text: type == "string" and test("\\S");
+.target as $t | .profile as $p | .inspection as $w
+| select(.profileHost == $t.serverId and
+    all(["serverId", "projectId", "workspaceId", "cwd"][]; . as $k | ($t[$k] | text) and $t[$k] == $w[$k]))
+| select(all(.title, .ticket, .brief, $p.provider, $p.model; text))
+| {name: "create_agent", arguments: {
+    serverId: $t.serverId, workspaceId: $t.workspaceId,
+    title, labels: {ticket}, initialPrompt: .brief,
+    provider: ($p.provider + "/" + $p.model),
+    settings: ($p | {modeId, thinkingOptionId, systemPrompt, features: .options} | map_values(select(. != null)))
+  }}
+```
 
-MCP 传目标 `serverId`、`workspaceId`、`title`、`labels: { ticket: <票号> }` 和任务。
-标题写票号、用途和轮次，不改简报首行。
-以下 CLI 示例用 `jq`，仅用于已独立确认 `project` 和完整人选配置的场景。
+核对原 `target`、已发送的 `request` 和 `create_agent` 的 `reply`（成功时取 `structuredContent`，报错、超时或未收到时填 `null`）。
+返回完整 Agent ID 才转入跟踪；返回 `list_agents` 请求就只查原任务，不重发 `create_agent`。
+
+```jq
+.request.arguments as $a | .reply as $r
+| if ($r.agentId | type == "string" and test("\\S")) and
+     $r.serverId == $a.serverId and $r.workspaceId == $a.workspaceId and $r.cwd == .target.cwd and
+     $r.type == ($a.provider | split("/")[0]) and
+     ($a.settings.modeId == null or $r.currentModeId == $a.settings.modeId)
+  then $r.agentId
+  else {name: "list_agents", arguments: {
+    serverId: $a.serverId, workspaceId: $a.workspaceId, labels: $a.labels, includeBackground: true
+  }} end
+```
+
+保留完整 `serverId / projectId / workspaceId / agentId`，按标签、时间、目录和原始输入核对实际执行者及回合。
+创建回执不含全部模型设置，查状态和活动复核，不能确认的标明未验证。
+找回时包括后台记录，结果被截断就继续核对，不能唯一定位或未确认旧写入者停止时不重派、不切平台。
+
+## CLI 受限兼容示例
+
+CLI 通常只辅助站外等待、查日志、查权限和取原文。
+示例和等待脚本只导出目标 `PASEO_HOST` 或 `PASEO_HOME`，不能只给探测命令加 `--host`。
+仅在负责人明确指定 CLI 派单且已独立核实主项目和完整配置时才使用下例，不作为 MCP 缺失时的回落。
+0.21.6 的 `paseo run` 无法传齐系统提示和 features，需要这些设置就停。
+`workspace ls` 只有项目显示名，须和 `project ls` 交叉核实；重名或仅 `--background` 可见时先停，不重复登记。
 `server` 和 `workspace` 填完整 ID，`ticket_dir` 填执行端规范绝对路径，`brief` 是本机简报文件；按配置设置 `mode` 和 `thinking`，没有则取消设置。
 
 ```sh
@@ -59,8 +90,7 @@ MCP 传目标 `serverId`、`workspaceId`、`title`、`labels: { ticket: <票号>
 )
 ```
 
-保留完整 `serverId / projectId / workspaceId / agentId`，复核实际人选、配置和目录，不以 Profile 名推断运行现状。
-启动超时或回执缺失、不符时，先在原 Host 按 Workspace、标签、时间和输入找回，查全分页及后台任务；未确认旧写入者已停止，不重派、不切平台。
+启动后沿用上面的回执核对和找回规则，非零退出也不能证明未派出。
 
 ## 在途和交回
 
@@ -70,7 +100,7 @@ MCP 传目标 `serverId`、`workspaceId`、`title`、`labels: { ticket: <票号>
 - 运行中追加显式指定 `activeTurnBehavior` 或 `paseo send --behavior`，Agent 默认 `steer`，普通调用者默认 `interrupt`。
   `steer` 尝试当前纠偏，可能排队；`queue` 等下一轮；`interrupt` 打断重开，须有授权。
   看 `guidance`、投递状态和实际活动，拒绝、排队或未知都不算立即生效，要求停写时另核实已停止。
-- 用本轮输入事件或可唯一定位的日志边界核对最终答复，关联实际候选和改动，先保存原文再开新轮。
+- 完成报告必须关联本轮原始输入事件 ID 或可唯一定位的原始日志位置，核对最终答复、实际候选和改动，先保存原文再开新轮。
   中断、缺报告或无法区分轮次时，保留上一轮，不把它当成本轮结果。
 - 归档 Workspace 影响其中所有 Agent 和终端，最后一个引用消失时可能删除托管树，外部树可能保留。
   只处理已整合、无人使用、明确获准的资源，核实返回和残留；不归档共享主控，不顺带删除项目或分支。
