@@ -11,6 +11,8 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
+SHARED_DIR = Path(__file__).resolve().parents[2] / 'setup-owner-stack/scripts'
+
 
 def git(*args, cwd=None):
     return subprocess.check_output(['git', *args], cwd=cwd, text=True).rstrip('\n')
@@ -148,11 +150,15 @@ def save_receipt(current, name, entry):
         return count
 
 
-def show(platform, root, current):
-    """状态现查现列，不靠人抄；手写的看板只标出多久没改。"""
+def show_board(current):
     board = current / 'board.md'
     age = f'{(time.time() - board.stat().st_mtime) / 3600:.1f} 小时前改过' if board.exists() else '还没写'
     print(f'看板 board.md：{age}')
+
+
+def show(platform, root, current):
+    """兼容旧批次，按简报和原有收据找回任务。"""
+    show_board(current)
     saved = receipts(current)
     for name, entry in saved.items():
         print(f"收据 {name}：{entry['task']} {entry['branch']}@{entry['head'][:7]}")
@@ -163,17 +169,26 @@ def show(platform, root, current):
         return json.loads(subprocess.check_output(['rex-pack', *args], cwd=root, stderr=subprocess.PIPE))
 
     try:
-        jobs = {job['id']: job for job in rex_pack('ls', '--all')}
         briefs = {row['job_id']: (row['detail'] or {}).get('brief')
                   for row in rex_pack('log', '--all', '--json') if row['op'] == 'job.launch' and row['job_id']}
     except (OSError, subprocess.SubprocessError, ValueError):
-        print('任务读不到，请自己运行 rex-pack ls --all')
+        print('派单日志暂不可读，状态未知')
         return
     print('任务，按批次目录里的派单文件和收据认：')
     mine = [task for task, brief in briefs.items() if brief and current in Path(brief).parents]
-    for task in dict.fromkeys(mine + [entry['task'] for entry in saved.values()]):
+    tasks = dict.fromkeys(mine + [entry['task'] for entry in saved.values()])
+    try:
+        jobs = {job['id']: job for job in rex_pack('ls', '--all')}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        print('rex-pack ls --all 不可用，按本批已知任务查询')
+        jobs = None
+    for task in tasks:
         rounds = [entry.get('round') for entry in saved.values() if entry['task'] == task]
-        job = jobs.get(task)
+        try:
+            job = jobs.get(task) if jobs is not None else rex_pack('status', task)['job']
+        except (OSError, subprocess.SubprocessError, ValueError, LookupError):
+            print(f'  {task} 状态待核实')
+            continue
         if job is None:
             print(f'  {task} 已清理，收了 {len(rounds)} 份报告')
             continue
@@ -192,19 +207,52 @@ def work_state(work):
         return f'{work} 不是 Git 工作树'
 
 
+def shared():
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(SHARED_DIR))
+    import dispatch
+    return dispatch
+
+
+def managed():
+    dispatch = shared()
+    args = dispatch.arguments(sys.argv[1:])
+    directory = args.target if args.target.is_dir() else args.target.parent
+    root = main_root()
+    if directory.parent != root / '.owner-mode' and directory.parent != own_root().resolve() / '.owner-mode':
+        sys.exit('需要当前主仓的批次目录或其内的简报')
+    binding = directory / 'platform'
+    if (binding.is_symlink() or (directory.parent.parent / '.paseo-owner' / directory.name).exists()
+            or not git('check-ignore', '--', str(directory), cwd=directory.parent.parent)):
+        sys.exit('批次路径无效')
+    platform = binding.read_text().strip()
+    if args.command == 'show':
+        show_board(directory)
+    dispatch.run(args, directory, platform, receipt=save_receipt, changes=changed_files, root_of=main_root)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    action = sys.argv[1] if len(sys.argv) > 1 else None
+    if action in ('people', 'assign', 'collect') or (
+            action == 'show' and len(sys.argv) > 2 and '/' in sys.argv[2]):
+        return managed()
+    parser = argparse.ArgumentParser(description=__doc__, epilog=(
+        '派单入口使用批次目录 B。people B、assign B/简报.md --at 工作树 --to 人选、'
+        'show B、collect B/简报.md --wait、collect B --finish。'))
     commands = parser.add_subparsers(dest='command', required=True)
-    start = commands.add_parser('start')
+    start = commands.add_parser('start', help='从当前主仓开批')
+    for action, purpose in [('people', '查看可用人选'), ('assign', '派单或续做'), ('collect', '收件或结项')]:
+        commands.add_parser(action, help=purpose)
     start.add_argument('--platform', choices=['rex', 'paseo'])
-    record = commands.add_parser('record')
+    start.add_argument('--repo', action='append', default=[], type=Path, help='追加获准仓库，可重复指定')
+    record = commands.add_parser('record', help='手工旧单留证')
     record.add_argument('--task', required=True)
     record.add_argument('--name', type=component, required=True)
     record.add_argument('--source', type=Path, help='rex 批次省略时按任务 ID 向 rex-pack 取本轮报告')
     record.add_argument('--expected-head')
     record.add_argument('--paseo-round', nargs=4, metavar=('SERVER', 'PROJECT', 'WORKSPACE', 'INPUT'),
                         help='记录已核实的 Paseo 来源和本轮输入标识，不代查日志')
-    for command in (start, commands.add_parser('show'), record):
+    for command in (start, commands.add_parser('show', help='按批次名、目录或简报核对'), record):
         command.add_argument('batch', type=component)
     args = parser.parse_args()
     # 以前在子模块里开的批次在子模块自己的位置，先认它，不另开同名的。
@@ -222,10 +270,18 @@ def main():
         platform = args.platform or preference()
         if legacy.exists() or current.exists():
             sys.exit('已有批次，先用 show 对账')
+        roots = [str(root), *(str(main_root(repo.resolve(strict=True))) for repo in args.repo)]
         exclude_batches(root)
         current.mkdir(parents=True, mode=0o700)
         with binding.open('x') as output:
             output.write(platform + '\n')
+        if args.repo or (SHARED_DIR / 'dispatch.py').is_file():
+            try:
+                shared().store.initialize(current, platform, roots)
+            except (OSError, ValueError, ImportError):
+                binding.unlink()
+                current.rmdir()
+                raise
     if legacy.is_dir() and not current.exists():
         if args.command != 'show':
             sys.exit('旧批次沿用原看板和收据，不迁移')
@@ -238,6 +294,12 @@ def main():
         sys.exit('批次绑定冲突或损坏，请核对原任务')
     print(platform, current)
     if args.command == 'show':
+        if (SHARED_DIR / 'dispatch.py').is_file():
+            dispatch = shared()
+            path = dispatch.store.location(current)
+            if path.exists() and (state := dispatch.read(path)) and (state['tasks'] or state.get('place')):
+                show_board(current)
+                return dispatch.run(dispatch.arguments(['show', str(current)]), current, platform)
         show(platform, root, current)
     if args.command == 'record':
         git('check-ignore', '-q', '--', str(current), cwd=root)
@@ -273,5 +335,5 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, subprocess.SubprocessError, ValueError) as error:
+    except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError, ImportError) as error:
         sys.exit(str(error))

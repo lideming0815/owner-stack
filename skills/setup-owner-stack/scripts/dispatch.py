@@ -1,0 +1,355 @@
+"""One work record, one platform. Brief names identify immutable rounds."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+import uuid
+
+sys.dont_write_bytecode = True
+
+import dispatch_store as store
+from dispatch_store import digest, git, main_checkout, read, require, settled, snapshot
+
+
+def select_platform():
+    pref = subprocess.run(
+        ['git', 'config', '--global', '--no-includes', '-z', '--get-all', 'ownerStack.platform'],
+        capture_output=True,
+        text=True,
+    )
+    if pref.returncode != 1:
+        require(pref.returncode == 0 and pref.stdout in ('rex\0', 'paseo\0'), '全局平台偏好冲突或无效')
+        return pref.stdout[:-1]
+    try:
+        import dispatch_rex
+
+        dispatch_rex.identity()
+        return 'rex'
+    except (FileNotFoundError, ConnectionError):
+        return 'paseo'
+
+
+def adapter(platform):
+    if platform == 'rex':
+        import dispatch_rex as api
+    else:
+        require(platform == 'paseo', '未识别的执行平台')
+        import dispatch_paseo as api
+    return api
+
+
+def people(api):
+    rows = api.workers()
+    require(rows, '没有可用的人选配置，请先确认配置')
+    return rows
+
+
+def assign(args, api, path, state, save, root_of):
+    brief = args.target
+    require(brief.is_file() and not brief.is_symlink() and brief.suffix == '.md', '需要记录目录内的 .md 简报文件')
+    name = brief.stem
+    raw = brief.read_bytes()
+    body = raw.decode()
+    require(body.strip(), '简报不能为空')
+    tasks = state['tasks']
+    require(name not in tasks, f'{name} 已登记，先 show 核对，不能重复发送')
+    require(not (brief.parent / (name + '.json')).exists(), '同名收据已存在，请换新轮次')
+    row = dict(brief=str(brief), digest=digest(raw))
+    selected = None
+    if args.resume:
+        old = tasks[args.resume]
+        require(
+            old.get('receipt') and not args.to and not args.review and not args.at,
+            '续做必须已收原单，沿用原人和原目录',
+        )
+        check_receipt(brief.parent, args.resume, old)
+        require(digest(Path(old['brief']).read_bytes()) == old['digest'], '原简报已变更，暂停续做')
+        require(
+            not any(t.get('prior') == old['round'] and t.get('task') == old['task'] for t in tasks.values()),
+            '原轮次已续做',
+        )
+        if state['platform'] == 'paseo':
+            api.report(old, state['place'])
+        else:
+            require(api.status(old, state['place'])['status'] == 'done', '原任务不能续做')
+        row.update(task=old['task'], prior=old['round'], worker=old['worker'], cwd=old['cwd'])
+        row.update({k: old[k] for k in ('provider', 'model', 'mode', 'labels') if k in old})
+    else:
+        require(args.to and args.at, '首次派单需要 --at 工作树和 --to 人选')
+        matches = [p for p in people(api) if p['id'] == args.to and p.get('installed', True)]
+        require(len(matches) == 1, '人选不可用或不唯一，请重新查看 people')
+        selected = matches[0]
+        previous = state.get('profiles', {}).get(args.to)
+        require(not previous or previous == fingerprint(selected), '人选配置发生变化，请重新查看 people')
+        row.update(
+            worker=args.to,
+            cwd=str(args.at.resolve(strict=True)),
+            provider=selected['provider'],
+            model=selected.get('model'),
+        )
+    work = row['cwd']
+    require(Path(git(work, 'rev-parse', '--show-toplevel')).resolve() == Path(work), '请指定工作树根目录')
+    require(not state['roots'] or str(root_of(work)) in state['roots'], '执行仓库未列入本批授权')
+    if args.review:
+        head = git(work, 'rev-parse', 'HEAD')
+        require(
+            head == git(work, 'rev-parse', '--verify', '--end-of-options', args.review + '^{commit}'),
+            '候选版本与送审版本不一致',
+        )
+        row.update(candidate=snapshot(work), expected=head)
+    store.reserve(path, state, name, row)
+    try:
+        target = api.prepare(state, save, args, work)
+        if target and args.resume:
+            require(target == old['target'], '与原任务工作区不一致')
+        require(brief.read_bytes() == raw, '派单前简报已变更')
+        require(not args.review or snapshot(work) == row['candidate'], '派单前候选已变化')
+    except ERRORS:
+        del tasks[name]
+        save()
+        raise
+    if target and not args.resume:
+        row.update(target=target, labels={'dispatch': uuid.uuid4().hex})
+    elif target:
+        row['target'] = target
+    if state['platform'] == 'rex':
+        row['session'] = state['place']['session']
+    save()
+    api.assign(row, state['place'], body, save, selected)
+    require(brief.read_bytes() == raw, '派发期间简报有变更，需核实原任务')
+    save()
+    outcome = '已排队，待确认执行' if row.get('queued') else '已派出'
+    print(f'{name} {outcome}，执行目录 {work}')
+
+
+def fingerprint(profile):
+    config = {k: v for k, v in profile.items() if k not in ('usage', 'usageReportIds')}
+    return digest(json.dumps(config, sort_keys=True).encode())
+
+
+def check_receipt(directory, name, row):
+    path = directory / (name + '.json')
+    require(not path.is_symlink() and digest(path.read_bytes()) == row['receipt'], f'{name} 的收据已变更')
+    return path
+
+
+def display(state, api, target):
+    place = state.get('place', {})
+    if place.get('owned') and not place.get('parent'):
+        print('派单位置创建结果待核实，禁止重建或回收')
+    if state.get('finished'):
+        print('已结项')
+    elif state.get('finishing'):
+        print('回收中断，核对后再次结项')
+    tasks = state['tasks']
+    directory = Path(state['scope'])
+    if target != directory:
+        require(target.stem in tasks and tasks[target.stem]['brief'] == str(target), '未登记这份简报')
+        tasks = {target.stem: tasks[target.stem]}
+    if not tasks:
+        print('未登记派单')
+    for name, row in tasks.items():
+        try:
+            if row.get('receipt'):
+                path = check_receipt(directory, name, row)
+                entry = read(path)
+                print(
+                    name,
+                    '已收件',
+                    entry['branch'],
+                    entry['head'][:10],
+                    '候选变化，需复核' if row.get('drift') else '',
+                )
+                continue
+            if row.get('unstarted'):
+                print(name, '未启动', row['blocked'])
+                continue
+            job = api.status(row, state['place'])
+            status = '待收件' if job['status'] == 'done' else job['status']
+            print(name, status, job.get('detail') or '', row['cwd'])
+        except ERRORS as exc:
+            print(name, '待核实', exc)
+
+
+def collect(directory, name, state, api, save, receipt, changes):
+    row = state['tasks'][name]
+    if row.get('receipt'):
+        print('已收件', check_receipt(directory, name, row))
+        return
+    work = row['cwd']
+    require(digest(Path(row['brief']).read_bytes()) == row['digest'], '简报与派发时不一致，暂停收件')
+    raw, fields = api.report(row, state['place'])
+    require(raw.strip() and row.get('round'), '没有可核验的本轮报告')
+    save()
+    entry = dict(
+        platform=state['platform'],
+        task=row['task'],
+        round=row['round'],
+        cwd=work,
+        head=git(work, 'rev-parse', 'HEAD'),
+        branch=git(work, 'branch', '--show-current'),
+        raw=raw,
+        brief_sha256=row['digest'],
+        **fields,
+    )
+    if row.get('candidate'):
+        row['drift'] = snapshot(work) != row['candidate']
+        entry.update(expected_head=row['expected'], candidate_changed=row['drift'])
+    if changes and state['platform'] == 'rex':
+        entry['changed'] = changes(row['task'], work)
+    target = directory / (name + '.json')
+    if target.exists():
+        require(not target.is_symlink() and read(target) == entry, '已有其他同名收据')
+    elif receipt:
+        receipt(directory, name, entry)
+    else:
+        with target.open('x', encoding='utf-8') as out:
+            json.dump(entry, out, ensure_ascii=False, indent=2)
+    row['receipt'] = digest(target.read_bytes())
+    save()
+    print('已收件', target, '候选变化，需复核' if row.get('drift') else '')
+    if state['platform'] == 'rex':
+        try:
+            api.fold(row, state['place'])
+        except ERRORS as exc:
+            print('收据已保存，保留现场', exc)
+
+
+def finish(directory, state, api, save):
+    if not state.get('finished'):
+        for name, row in state['tasks'].items():
+            require(settled(row), f'{name} 未收件，不能结项')
+            if row.get('unstarted'):
+                continue
+            check_receipt(directory, name, row)
+        state['finishing'] = True
+        save()
+        api.finish(state, save)
+        state.update(finished=True)
+        save()
+    print('已结项，保留报告与工作树')
+
+
+def arguments(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('command', choices=['people', 'assign', 'show', 'collect'])
+    parser.add_argument('target', type=Path, help='工作记录目录，或该目录内的简报')
+    parser.add_argument('--platform', choices=['rex', 'paseo'])
+    parser.add_argument('--to', help='people 中的人选代号')
+    parser.add_argument('--at', type=Path, help='已获授权的执行工作树根目录')
+    parser.add_argument('--review', metavar='SHA', help='独立评审，记录并复核当前候选')
+    parser.add_argument('--continue', dest='resume', metavar='NAME', help='续做已收件的原单，填简报名，省略 .md')
+    parser.add_argument('--session', help=argparse.SUPPRESS)
+    parser.add_argument('--block', help=argparse.SUPPRESS)
+    parser.add_argument('--finish', action='store_true', help='结束该记录的所有委托，确认不再续做时才用')
+    parser.add_argument(
+        '--wait', type=int, nargs='?', const=60, default=0, metavar='SECONDS', help='等待交回，默认 60 秒'
+    )
+    args = parser.parse_args(argv)
+    require(not args.finish or args.command == 'collect', '只有 collect 可以结项')
+    require(args.wait >= 0 and (not args.wait or args.command == 'collect' and not args.finish), '等待参数无效')
+    require(
+        args.command == 'assign'
+        or not any((args.session, args.block, args.review, args.resume, args.to, args.at)),
+        '委托参数只能用于 assign',
+    )
+    require(not args.target.is_symlink(), '不接受软链简报或工作目录')
+    args.target = args.target.resolve(strict=True)
+    if args.command == 'people':
+        require(args.target.is_dir(), '需要工作记录目录')
+    return args
+
+
+ERRORS = (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError)
+
+
+def run(args, directory, platform=None, receipt=None, changes=None, root_of=main_checkout):
+    path = store.location(directory)
+
+    def validate(state):
+        require(
+            state['scope'] == str(directory)
+            and state['directory'] == store.new_record(directory, '')['directory'],
+            '工作记录目录已被替换，保留原绑定',
+        )
+        require((state['roots'] is None) == (platform is None), '请通过创建此工作记录的入口操作')
+        require(all(p in (None, state['platform']) for p in (platform, args.platform)), '原平台与指定平台不符')
+        return adapter(state['platform'])
+
+    if args.command == 'show':
+        require(path.exists(), '没有本次派单记录')
+        state = read(path)
+        return display(state, validate(state), args.target)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    deadline = time.monotonic() + args.wait
+    while True:
+        with store.lock(path.with_suffix('.lock')):
+            if path.exists():
+                state = read(path)
+            else:
+                require(platform is None, '缺少本机绑定，先核实旧单，不能另开位置')
+                require(args.command in ('people', 'assign'), '没有本次派单记录')
+                state = store.new_record(directory, args.platform or select_platform())
+            api = validate(state)
+
+            def save():
+                store.write(path, state)
+
+            if args.command == 'people':
+                rows = people(api)
+                state['profiles'] = {p['id']: fingerprint(p) for p in rows}
+                save()
+                visible = (
+                    'id',
+                    'name',
+                    'notes',
+                    'provider',
+                    'model',
+                    'modeId',
+                    'thinkingOptionId',
+                    'effort',
+                    'approvals',
+                    'speed',
+                    'installed',
+                    'usage',
+                )
+                print(
+                    json.dumps([{k: p[k] for k in visible if k in p} for p in rows], ensure_ascii=False, indent=2)
+                )
+                return
+            if args.command == 'assign':
+                require(not state.get('finishing'), '已进入结项，不能再派单')
+                return assign(args, api, path, state, save, root_of)
+            if args.finish:
+                require(args.target == directory, '结项请指定整个工作记录目录')
+                return finish(directory, state, api, save)
+            names = (
+                [args.target.stem]
+                if args.target != directory
+                else [k for k, v in state['tasks'].items() if not settled(v)]
+            )
+            require(names, '没有待收件任务')
+            for name in names:
+                row = state['tasks'][name]
+                require(args.target == directory or str(args.target) == row['brief'], '需要原始简报')
+                if row.get('receipt'):
+                    return collect(directory, name, state, api, save, receipt, changes)
+                job = api.status(row, state['place'])
+                if job['status'] == 'done':
+                    return collect(directory, name, state, api, save, receipt, changes)
+                if job['status'] != 'running' or job.get('requests'):
+                    raise ValueError(f'{name} {job["status"]} {job.get("detail", "")}')
+        require(time.monotonic() < deadline, '仍在执行，稍后用 show 查询')
+        time.sleep(min(2, max(0, deadline - time.monotonic())))
+
+
+if __name__ == '__main__':
+    try:
+        opts = arguments(sys.argv[1:])
+        scope = opts.target if opts.target.is_dir() else opts.target.parent
+        run(opts, scope)
+    except ERRORS as error:
+        sys.exit(str(error))

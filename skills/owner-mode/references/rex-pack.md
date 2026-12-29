@@ -1,10 +1,10 @@
-# Rex 批次
+# Rex 旧单与异常核对
 
-派单和接手前，先读相对本页的 `../../setup-owner-stack/references/rex-pack.md`，按它选人、定位、派发、查回执和收尾。
-缺页先补齐同级技能，不运行配置命令，不临时另开 Session。
+新派单按主技能的 `people / assign / show / collect` 执行，初次派单自动准备专用位置。
+下文仅用于已手工派出的旧单和人工排障。
+按相对本页的 `../../setup-owner-stack/references/rex-pack.md` 查证原生任务，勿对程序已登记的尝试补发。
 
-- 把核实过的 Session 和父 Pane 完整 ID 留在看板，续批先确认仍属本项目和派单者。
-  `batch.py start` 只绑定平台，不选窗格。
+- 旧单沿用已核实的完整 Session 和父 Pane ID，按借用处理，不自动回收。
 - 用 `batch.py start` 或 `show` 返回的本批目录作 `batch_dir`，把每份简报存到该目录内，以票号、用途和轮次作 `title`。
   先执行下面的检查，成功后才用共享页的 CLI `-f "$brief"` 派单，不能用 MCP 正文代替。
 

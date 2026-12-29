@@ -1,8 +1,8 @@
-# Paseo 批次
+# Paseo 旧单与异常核对
 
-派单和接手前，先读相对本页的 `../../setup-owner-stack/references/paseo.md`，按它选人、定位、派发、查回执和收尾。
-缺页先补齐同级技能，不运行配置命令。
-把核实的 Host、Project、Workspace、Agent 完整 ID 和本轮输入位置留在看板，`ticket` 填票号。
+新派单按主技能的 `people / assign / show / collect` 执行。
+下文仅供旧单、宿主内原身份通道及人工排障使用。
+按相对本页的 `../../setup-owner-stack/references/paseo.md` 核对原 Host、Project、Workspace、Agent 和输入事件，勿对程序已登记的尝试补发。
 
 用目标 Host 的 MCP 选人、核实项目和工作区、派单并核对返回的 Agent，只有 CLI 能连时暂停派单。
 站内派完结束回合等通知，不轮询。

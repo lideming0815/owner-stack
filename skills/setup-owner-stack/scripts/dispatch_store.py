@@ -1,0 +1,108 @@
+"""Private per-record state, real worktree identity and writer exclusion."""
+
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def git(work, *args):
+    return subprocess.check_output(['git', '-C', work, *args]).decode().rstrip('\n')
+
+
+def main_checkout(work):
+    return str(Path(git(work, 'worktree', 'list', '--porcelain', '-z').split('\0')[0][9:]).resolve(strict=True))
+
+
+def snapshot(work):
+    """Include index, tracked delta and untracked files, without modifying the index."""
+    h = hashlib.sha256()
+    h.update(git(work, 'rev-parse', 'HEAD').encode())
+    for flags in (['--cached'], []):
+        diff = ['git', 'diff', '--no-ext-diff', '--no-textconv', '--binary', *flags]
+        h.update(hashlib.sha256(subprocess.check_output(diff, cwd=work)).digest())
+    for name in git(work, 'ls-files', '-zo', '--exclude-standard').split('\0')[:-1]:
+        path = Path(work) / name
+        h.update(os.fsencode(name) + b'\0')
+        h.update(str(path.lstat().st_mode).encode() + b'\0')
+        if path.is_symlink():
+            h.update(hashlib.sha256(os.fsencode(os.readlink(path))).digest())
+        else:
+            require(path.is_file(), f'无法核实候选中的特殊文件 {path}')
+            content = hashlib.sha256()
+            with path.open('rb') as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                    content.update(chunk)
+            h.update(content.digest())
+    return h.hexdigest()
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def location(directory):
+    # Ownership is never inferred from a checkout, a brief or a user-supplied session ID.
+    return Path.home() / '.local/state/owner-stack/dispatch' / (digest(os.fsencode(directory)) + '.json')
+
+
+def read(path):
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def write(path, data):
+    with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False, encoding='utf-8') as tmp:
+        json.dump(data, tmp, ensure_ascii=False)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, path)
+
+
+@contextmanager
+def lock(path):
+    with path.open('a') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def new_record(directory, platform, roots=None):
+    stat = directory.stat()
+    return dict(
+        scope=str(directory), directory=[stat.st_dev, stat.st_ino], platform=platform, roots=roots, tasks={}
+    )
+
+
+def initialize(directory, platform, roots):
+    path = location(directory)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with lock(path.with_suffix('.lock')):
+        require(not path.exists() or read(path).get('finished'), '同路径旧工作尚未结项，先核实原记录')
+        write(path, new_record(directory, platform, roots))
+
+
+def settled(row):
+    return row.get('receipt') or row.get('unstarted')
+
+
+def reserve(path, state, name, row):
+    # Only serialize the check + registration, not the launch or the worker.
+    with lock(path.parent / 'writers.lock'):
+        for other in path.parent.glob('*.json'):
+            for key, prior in read(other)['tasks'].items():
+                if settled(prior) or prior['cwd'] != row['cwd']:
+                    continue
+                require(
+                    row.get('candidate') and row['candidate'] == prior.get('candidate'),
+                    f'{key} 仍占用这棵工作树，先核实或收件',
+                )
+        state['tasks'][name] = row
+        write(path, state)

@@ -24,9 +24,10 @@
 负责人、所有者、派单、轮次、收据这些协作用词的含义见[术语表](../GLOSSARY.md)。
 
 自有技能用中文写成。
-`owner-mode` 与 `poteto-mode` 各自决定怎样协作，共用 [Rex](../skills/setup-owner-stack/references/rex-pack.md) 和 [Paseo](../skills/setup-owner-stack/references/paseo.md) 接入说明。
-两种安装都保留同级 `setup-owner-stack` 目录，派单时只读对应说明，不执行设置命令。
-Rex 用 rex-pack CLI 传简报文件，Paseo 用目标主机的 MCP 读取 Agent Profile 并派单。
+`owner-mode` 与 `poteto-mode` 各自决定怎样协作，共用[四个派单动作](../docs/harness/rex-paseo.md)。
+两种安装都保留同级 `setup-owner-stack` 目录，派单不运行设置命令。
+Rex 在首次派单时创建专用位置，结项只回收自己创建的位置。
+Paseo 从本机 MCP 读取人选并核对已有工作区。
 每次新派都按最新的 `notes` 选人，服务能连但标准入口或必要配置缺失时暂停该单。
 `owner-mode` 的独立评审另开上下文，按风险和授权选择模型；`poteto-mode` 平台不可达时回落宿主内置子代理。
 
@@ -99,6 +100,7 @@ python3 .github/scripts/stack.py update        # 以后更新：拉取、补链�
 - `python3 .github/scripts/stack.py status` 看软链现状，`unlink` 撤销，`link claude codex` 只链指定的几家。
 - 提交前运行 `python3 .github/scripts/stack.py check` 和 `python3 .github/scripts/test_sync.py`。
 - 补丁重放与安装回归运行 `python3 .github/scripts/test_delegation.py`。
+- 自动派单与回收运行 `python3 .github/scripts/test_managed.py` 和 `python3 .github/scripts/test_paseo_dispatch.py`。
 - 两种模式的 CLI 示例运行 `python3 .github/scripts/test_dispatch.py`，首份收据前的续批、MCP 请求和并发收取运行 `python3 .github/scripts/test_handoff.py`。
   两者都需要 `jq`，使用隔离数据，不发真实任务。
 - 平台与插件回归运行 `python3 .github/scripts/test_owner.py` 和 `node --test .github/scripts/test_worktree.mjs`（Node 24 以上）。
