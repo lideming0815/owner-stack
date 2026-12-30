@@ -15,6 +15,7 @@
 2. 每轮在 `$R` 写新简报，按下方要求隔离材料。
    用 `dispatch assign "$R/audit.md" --at "$tree" --to "$critic" --review "$sha"` 在冻结候选上独立复核。
    实现票省略 `--review`，不同写入者分开工作树。
+   指定的树曾派过单时，程序从该起点创建独立工作树，按实际输出或收据的 `cwd` 核验和接手，不指示新执行者切回旧树。
 3. `dispatch show "$R"` 核对进度和未决项。
    接手先查原单，结果未明不重发。
 4. `dispatch collect "$R/audit.md" --wait` 收取同名 JSON 的原文和候选信息。

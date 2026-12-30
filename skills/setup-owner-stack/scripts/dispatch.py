@@ -79,7 +79,7 @@ def assign(args, api, path, state, save, root_of):
         else:
             require(api.status(old, state['place'])['status'] == 'done', '原任务不能续做')
         row.update(task=old['task'], prior=old['round'], worker=old['worker'], cwd=old['cwd'])
-        row.update({k: old[k] for k in ('provider', 'model', 'mode', 'labels') if k in old})
+        row.update({k: old[k] for k in ('provider', 'model', 'mode', 'labels', 'source') if k in old})
     else:
         require(args.to and args.at, '首次派单需要 --at 工作树和 --to 人选')
         matches = [p for p in people(api) if p['id'] == args.to and p.get('installed', True)]
@@ -109,11 +109,21 @@ def assign(args, api, path, state, save, root_of):
         # Reserve first, then probe outside the global lock. A retained worker may have woken up.
         for platform, place, prior in previous_writers:
             adapter(platform).verify_release(prior, place)
+        if 'preparing' in row:
+            store.isolate(row, state, root_of)
+            work = row['cwd']
+            save()
         target = api.prepare(state, save, args, work)
         if target and args.resume:
             require(target == old['target'], '与原任务工作区不一致')
         require(brief.read_bytes() == raw, '派单前简报已变更')
         store.verify_checkout(row, state, root_of)
+        if row.get('source'):
+            store.verify_links(work)
+        if row.get('source') and not args.resume:
+            source = row['source']
+            store.verify_checkout(source, state, root_of)
+            require(snapshot(source['cwd']) == source['snapshot'] == snapshot(work), '隔离派单前候选已变化')
         require(not args.review or snapshot(work) == row['candidate'], '派单前候选已变化')
     except ERRORS:
         del tasks[name]
@@ -172,6 +182,7 @@ def display(state, api, target, root_of):
                     '已收件',
                     entry['branch'],
                     entry['head'][:10],
+                    entry['cwd'],
                     '候选变化，需复核' if row.get('drift') else '',
                 )
                 continue
@@ -218,8 +229,17 @@ def collect(directory, name, state, api, save, receipt, changes, root_of):
         brief_sha256=row['digest'],
         **fields,
     )
+    source = row.get('source')
+    if source:
+        entry.update(source_cwd=source['cwd'], source_head=source['head'])
     if row.get('candidate'):
         row['drift'] = snapshot(work) != row['candidate']
+        if source:
+            try:
+                store.verify_checkout(source, state, root_of)
+                row['drift'] |= snapshot(source['cwd']) != row['candidate']
+            except ERRORS:
+                row['drift'] = True
         entry.update(expected_head=row['expected'], candidate_changed=row['drift'])
     if changes and state['platform'] == 'rex':
         entry['changed'] = changes(row['task'], work)
@@ -265,7 +285,7 @@ def arguments(argv):
     parser.add_argument('target', type=Path, help='工作记录目录，或该目录内的简报')
     parser.add_argument('--platform', choices=['rex', 'paseo'])
     parser.add_argument('--to', help='people 中的人选代号')
-    parser.add_argument('--at', type=Path, help='已获授权的执行工作树根目录')
+    parser.add_argument('--at', type=Path, help='已授权的起点，曾派过单的工作树会复制到独立目录')
     parser.add_argument('--review', metavar='SHA', help='独立评审，记录并复核当前候选')
     parser.add_argument('--continue', dest='resume', metavar='NAME', help='续做已收件的原单，填简报名，省略 .md')
     parser.add_argument('--session', help=argparse.SUPPRESS)

@@ -30,6 +30,7 @@ jobs:
       - run: python3 .github/scripts/test_dispatch_recovery.py
       - run: python3 .github/scripts/test_dispatch_evidence.py
       - run: python3 .github/scripts/test_dispatch_lifecycle.py
+      - run: python3 .github/scripts/test_dispatch_isolation.py
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -53,4 +54,5 @@ jobs:
       - run: /usr/bin/python3 .github/scripts/test_dispatch_recovery.py
       - run: /usr/bin/python3 .github/scripts/test_dispatch_evidence.py
       - run: /usr/bin/python3 .github/scripts/test_dispatch_lifecycle.py
+      - run: /usr/bin/python3 .github/scripts/test_dispatch_isolation.py
       - run: /usr/bin/python3 .github/scripts/stack.py check

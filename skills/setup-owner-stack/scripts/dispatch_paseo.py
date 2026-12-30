@@ -82,12 +82,31 @@ def workers():
     ]
 
 
-def workspace(server, cwd):
+def workspace(server, cwd, *, isolate_from=None):
+    if isolate_from is not None:
+        project = isolate_from['projectId']
+        created = tool(
+            'create_workspace', serverId=server, isolation='local', path=cwd, projectId=project
+        )
+        require(
+            created['cwd'] == cwd and created['projectId'] == project
+            and created['workspaceId'] != isolate_from['workspaceId'],
+            '隔离工作区登记不符，不能派单',
+        )
     data = tool('list_workspaces', serverId=server, cwd=cwd, includeBackground=True, limit=100)
     matches = [w for w in data['workspaces'] if w['cwd'] == cwd]
-    require(not data.get('hasMore') and len(matches) == 1, f'需要唯一已登记的工作区，含后台工作区。请核实 {cwd}')
+    require(
+        not data.get('hasMore') and len(matches) == 1, f'需要唯一已登记的工作区，含后台工作区。请核实 {cwd}'
+    )
+    if isolate_from is not None:
+        require(
+            matches[0]['workspaceId'] == created['workspaceId'] and matches[0]['projectId'] == project,
+            '隔离工作区回执与登记不一致',
+        )
     result = tool('inspect_workspace', serverId=server, workspaceId=matches[0]['workspaceId'])
-    require(all(result[k] == matches[0][k] for k in ('workspaceId', 'projectId', 'cwd')), '工作区归属发生变化')
+    require(
+        all(result[k] == matches[0][k] for k in ('workspaceId', 'projectId', 'cwd')), '工作区归属发生变化'
+    )
     return {k: result[k] for k in ('serverId', 'projectId', 'workspaceId', 'cwd')}
 
 
@@ -96,6 +115,12 @@ def prepare(state, save, args, work):
     server = endpoint()[0]
     require(state.setdefault('place', dict(serverId=server))['serverId'] == server, '不能切换执行端')
     main = main_checkout(work)
+    row = state['tasks'][args.target.stem]
+    if row.get('source') and not args.resume:
+        source = workspace(server, row['source']['cwd'])
+        if source['cwd'] != main:
+            require(workspace(server, main)['projectId'] == source['projectId'], '起点与主仓不在同一项目')
+        return workspace(server, work, isolate_from=source)
     target = workspace(server, work)
     if main != work:
         require(workspace(server, main)['projectId'] == target['projectId'], '工作树与主仓不在同一项目')
