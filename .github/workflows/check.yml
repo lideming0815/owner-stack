@@ -28,6 +28,7 @@ jobs:
       - run: python3 .github/scripts/test_managed.py
       - run: python3 .github/scripts/test_paseo_dispatch.py
       - run: python3 .github/scripts/test_dispatch_recovery.py
+      - run: python3 .github/scripts/test_dispatch_evidence.py
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -49,4 +50,5 @@ jobs:
       - run: /usr/bin/python3 .github/scripts/test_managed.py
       - run: /usr/bin/python3 .github/scripts/test_paseo_dispatch.py
       - run: /usr/bin/python3 .github/scripts/test_dispatch_recovery.py
+      - run: /usr/bin/python3 .github/scripts/test_dispatch_evidence.py
       - run: /usr/bin/python3 .github/scripts/stack.py check

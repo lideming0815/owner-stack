@@ -102,6 +102,7 @@ python3 .github/scripts/stack.py update        # 以后更新：拉取、补链�
 - 补丁重放与安装回归运行 `python3 .github/scripts/test_delegation.py`。
 - 自动派单与回收运行 `python3 .github/scripts/test_managed.py` 和 `python3 .github/scripts/test_paseo_dispatch.py`。
 - 跨仓身份、回合证据及失败恢复运行 `python3 .github/scripts/test_dispatch_recovery.py`。
+- 窗格唤醒、目录收件、分段原文和失败停写运行 `python3 .github/scripts/test_dispatch_evidence.py`。
 - 两种模式的 CLI 示例运行 `python3 .github/scripts/test_dispatch.py`，首份收据前的续批、MCP 请求和并发收取运行 `python3 .github/scripts/test_handoff.py`。
   两者都需要 `jq`，使用隔离数据，不发真实任务。
 - 平台与插件回归运行 `python3 .github/scripts/test_owner.py` 和 `node --test .github/scripts/test_worktree.mjs`（Node 24 以上）。

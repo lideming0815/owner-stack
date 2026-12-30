@@ -104,8 +104,11 @@ def assign(args, api, path, state, save, root_of):
         row.update(candidate=snapshot(work), expected=head)
     if state['platform'] == 'paseo':
         api.validate(brief, body, selected)
-    store.reserve(path, state, name, row)
+    previous_writers = store.reserve(path, state, name, row)
     try:
+        # Reserve first, then probe outside the global lock. A retained worker may have woken up.
+        for platform, place, prior in previous_writers:
+            verify_release(adapter(platform), prior, place)
         target = api.prepare(state, save, args, work)
         if target and args.resume:
             require(target == old['target'], '与原任务工作区不一致')
@@ -141,6 +144,15 @@ def check_receipt(directory, name, row):
     return path
 
 
+def verify_release(api, row, place):
+    job = api.status(row, place)
+    if row.get('stopped'):
+        require(job.get('stopped') == row['stopped'], '原任务停写凭据已变化，保留占用')
+    else:
+        require(job['status'] == 'done', '原窗格未确认停写，保留占用')
+        row['open_pane'] = job.get('transport') == 'pane' and bool(job.get('block_id'))
+
+
 def display(state, api, target, root_of):
     place = state.get('place', {})
     if place.get('owned') and not place.get('parent'):
@@ -150,6 +162,7 @@ def display(state, api, target, root_of):
     elif state.get('finishing'):
         print('回收中断，核对后再次结项')
     tasks = state['tasks']
+    retained = store.retained(state)
     directory = Path(state['scope'])
     if target != directory:
         require(target.stem in tasks and tasks[target.stem]['brief'] == str(target), '未登记这份简报')
@@ -160,6 +173,8 @@ def display(state, api, target, root_of):
         try:
             if row.get('receipt'):
                 path = check_receipt(directory, name, row)
+                if retained.get(row['task']) is row:
+                    verify_release(api, row, place)
                 entry = read(path)
                 print(
                     name,
@@ -176,7 +191,11 @@ def display(state, api, target, root_of):
                 store.verify_checkout(row, state, root_of)
             job = api.status(row, state['place'])
             if job.get('stopped'):
-                print(name, job['status'], '已留停写凭据' if row.get('stopped') else '已停写，待收取失败凭据')
+                print(
+                    name,
+                    job['status'],
+                    '已留停写凭据' if row.get('stopped') else job.get('detail') or '已停写，待收取失败凭据',
+                )
                 continue
             if job['status'] == 'done' and state['platform'] == 'paseo':
                 api.verified_report(row, state['place'])
@@ -213,6 +232,13 @@ def collect(directory, name, state, api, save, receipt, changes, root_of):
         entry.update(expected_head=row['expected'], candidate_changed=row['drift'])
     if changes and state['platform'] == 'rex':
         entry['changed'] = changes(row['task'], work)
+    if state['platform'] == 'rex':
+        # The original report remains in the ledger even when cleanup keeps the pane open.
+        try:
+            api.fold(row, state['place'])
+        except ERRORS as exc:
+            print('未收窗，保留现场', exc)
+        verify_release(api, row, state['place'])
     store.verify_checkout(row, state, root_of)
     target = directory / (name + '.json')
     if target.exists():
@@ -225,11 +251,6 @@ def collect(directory, name, state, api, save, receipt, changes, root_of):
     row['receipt'] = digest(target.read_bytes())
     save()
     print('已收件', target, '候选变化，需复核' if row.get('drift') else '')
-    if state['platform'] == 'rex':
-        try:
-            api.fold(row, state['place'])
-        except ERRORS as exc:
-            print('收据已保存，保留现场', exc)
 
 
 def finish(directory, state, api, save):
@@ -260,6 +281,9 @@ def arguments(argv):
     parser.add_argument('--block', help=argparse.SUPPRESS)
     parser.add_argument('--finish', action='store_true', help='结束该记录的所有委托，确认不再续做时才用')
     parser.add_argument(
+        '--confirm-stopped', action='store_true', help='核实本单失败且已停写后，确认缺少回合号的系统错误'
+    )
+    parser.add_argument(
         '--wait', type=int, nargs='?', const=60, default=0, metavar='SECONDS', help='等待交回，默认 60 秒'
     )
     args = parser.parse_args(argv)
@@ -272,6 +296,11 @@ def arguments(argv):
     )
     require(not args.target.is_symlink(), '不接受软链简报或工作目录')
     args.target = args.target.resolve(strict=True)
+    if args.confirm_stopped:
+        require(
+            args.command == 'collect' and args.target.is_file() and not args.finish and not args.wait,
+            '确认停写请单独指定 collect 和原简报',
+        )
     if args.command == 'people':
         require(args.target.is_dir(), '需要工作记录目录')
     return args
@@ -347,22 +376,37 @@ def run(args, directory, platform=None, receipt=None, changes=None, root_of=main
                 else [k for k, v in state['tasks'].items() if not settled(v)]
             )
             require(names, '没有待收件任务')
+            deferred = None
+            running = False
             for name in names:
                 row = state['tasks'][name]
                 require(args.target == directory or str(args.target) == row['brief'], '需要原始简报')
                 if row.get('receipt'):
+                    require(not args.confirm_stopped, '本轮已收件，不能登记失败')
                     return collect(directory, name, state, api, save, receipt, changes, root_of)
                 job = api.status(row, state['place'])
+                if args.confirm_stopped:
+                    require(job.get('confirm'), '缺少可人工核实的本轮失败凭据')
                 if job['status'] == 'done':
                     return collect(directory, name, state, api, save, receipt, changes, root_of)
                 if job.get('stopped'):
+                    require(
+                        not job.get('confirm') or args.confirm_stopped or row.get('stopped'), job.get('detail')
+                    )
                     row['stopped'] = job['stopped']
                     save()
                     raise ValueError(f'{name} {job["status"]}，已记录停写，未收成功报告，允许另派')
                 if job['status'] != 'running' or job.get('requests'):
-                    raise ValueError(f'{name} {job["status"]} {job.get("detail", "")}')
+                    reason = f'{name} {job["status"]} {job.get("detail", "")}'
+                    if args.target == directory and job.get('auto_wait'):
+                        deferred = reason
+                        continue
+                    raise ValueError(reason)
+                running = True
                 if job.get('transport') == 'pane':
                     panes.append(row)
+            if deferred and not running:
+                raise ValueError(deferred)
         require(time.monotonic() < deadline, '仍在执行，稍后用 show 查询')
         if panes:
             api.wait_panes(panes, state['place'], deadline)

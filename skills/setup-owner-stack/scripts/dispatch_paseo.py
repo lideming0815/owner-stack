@@ -149,7 +149,7 @@ def history(row):
     return log['items']
 
 
-def status(row, place, *, check_queue=True):
+def observe(row, place):
     server = place['serverId']
     target = row['target']
     if not row.get('task'):
@@ -174,17 +174,27 @@ def status(row, place, *, check_queue=True):
         and snap['labels'].get('dispatch') == row['labels']['dispatch'],
         '任务人选、模型或执行位置不一致',
     )
+    return observed
+
+
+def status(row, place, *, check_queue=True):
+    observed = observe(row, place)
+    snap = observed['snapshot']
+    if row.get('stopped'):
+        require(observed['status'] == 'error', '原失败状态已变化，暂停处理')
     if snap.get('pendingPermissions'):
         return dict(status='待授权或答复')
-    if observed['status'] != 'idle':
-        return dict(status=observed['status'])
     if (
         snap.get('waitingOn')
         or snap.get('activeTurn')
         or snap.get('nextTurnPending')
-        or (snap.get('backgroundWork') or {}).get('count')
+        or (snap.get('backgroundWork') and snap['backgroundWork'].get('count') != 0)
     ):
         return dict(status='running')
+    if observed['status'] == 'error':
+        return failed_turn(row, place, observed)
+    if observed['status'] != 'idle':
+        return dict(status=observed['status'])
     require(
         snap.get('attentionReason') in (None, 'finished') and not snap.get('lastError'),
         '本轮有待处理事项或异常，暂停收件',
@@ -198,7 +208,7 @@ def status(row, place, *, check_queue=True):
     return dict(status='done', stamp=stamp)
 
 
-def transcript(items, body, prior, projected=False):
+def current_input(items, body, prior):
     inputs = [
         (i, x, x.get('messageId') or x.get('clientMessageId') or f'logs.items[{i}]')
         for i, x in enumerate(items)
@@ -214,9 +224,18 @@ def transcript(items, body, prior, projected=False):
     require(sum(id_ == key for _, _, id_ in inputs) == 1, '输入标识重复')
     turns = {x['turnId'] for x in items[i:] if x.get('turnId')}
     require(len(turns) <= 1, '本轮输入、回复与结束事件不属于同一回合')
+    return key, items[i:]
+
+
+def transcript(items, body, prior, projected=False):
+    key, events = current_input(items, body, prior)
+    return key, final_reply(events, projected)
+
+
+def final_reply(items, projected):
     messages = []
     completed = False
-    for item in items[i + 1 :]:
+    for item in items[1:]:
         kind = item['type']
         require(kind not in ('turn_canceled', 'turn_failed', 'error', 'interrupted'), '本轮中断，不能收件')
         if kind == 'turn_completed':
@@ -230,18 +249,15 @@ def transcript(items, body, prior, projected=False):
     # Projected messages identify a candidate only. verified_report checks its terminal evidence.
     projected_end = (
         projected
-        and items[i].get('messageId')
+        and items[0].get('messageId')
         and items[-1]['type'] == 'assistant_message'
         and items[-1].get('messageId')
     )
     require((completed or projected_end) and messages, '缺少最终回复或本轮结束事件')
-    return key, ''.join(m['text'] for m in messages)
+    return ''.join(m['text'] for m in messages)
 
 
-def report(row, place):
-    """Read the last answer and its input. An answer can still be a partial reply."""
-    before = status(row, place, check_queue=False)
-    require(before['status'] == 'done', '任务尚未结束')
+def read_round(row, place):
     target = row['target']
     ws = tool('inspect_workspace', serverId=place['serverId'], workspaceId=target['workspaceId'])
     require(all(ws[k] == v for k, v in target.items()), '工作区已变更')
@@ -255,17 +271,24 @@ def report(row, place):
     # original prompt or expose the normalized provider input with the same queue ID.
     if not row.get('prior') or (row.get('queued') and delivered != body):
         body = body.strip(JS_SPACE)
-    key, raw = transcript(items, body, row.get('prior'), projected=True)
+    key, events = current_input(items, body, row.get('prior'))
     if row.get('queued'):
         require(row['queued'] in (key, last.get('clientMessageId')), '排队输入与本轮不符')
     require(not row.get('round') or row['round'] == key, '当前输入与原轮次不符')
-    require(status(row, place, check_queue=False) == before, '取件期间任务状态变化')
     row['round'] = key
-    fields = {k: v for k, v in target.items() if k != 'cwd'}
-    fields['delivered_input'] = delivered
-    for item in reversed(items):
-        if item['type'] == 'user_message':
-            break
+    return events
+
+
+def report(row, place):
+    """Read the last answer and its input. An answer can still be a partial reply."""
+    before = status(row, place, check_queue=False)
+    require(before['status'] == 'done', '任务尚未结束')
+    events = read_round(row, place)
+    raw = final_reply(events, projected=True)
+    require(status(row, place, check_queue=False) == before, '取件期间任务状态变化')
+    fields = {k: v for k, v in row['target'].items() if k != 'cwd'}
+    fields['delivered_input'] = events[0]['text']
+    for item in reversed(events[1:]):
         if item['type'] == 'turn_completed':
             fields['completion'] = dict(source='turn_completed', turn=item.get('turnId'))
         if item['type'] == 'assistant_message':
@@ -273,10 +296,31 @@ def report(row, place):
     return raw, fields
 
 
-def projected_completion(row, fields):
-    """Paseo 0.21.6 stamps turnMetrics only for turn_completed. logs omits that row metadata."""
+def full_text(connection, scope, start, answer):
+    """Streamed rows contain a range per contributing run, including gaps for unrelated items."""
+    ranges = answer.get('sourceSeqRanges')
+    if not ranges:
+        require('seqStart' not in answer and answer['item']['text'], '缺少原文分段范围')
+        return answer['item']['text']
+    require(
+        start == answer['seqStart'] == ranges[0]['startSeq'] and answer['seqEnd'] == ranges[-1]['endSeq'],
+        '回复范围与原始行不匹配',
+    )
+    expected = (i for span in ranges for i in range(span['startSeq'], span['endSeq'] + 1))
+    chunks = []
+    sql = 'SELECT seq, text_json FROM timeline_text WHERE scope_id=? AND seq_start=? ORDER BY seq'
+    for seq, encoded in connection.execute(sql, (scope, start)):
+        require(next(expected, None) == seq, '回复分段缺失或错位')
+        chunks.append(json.loads(encoded))
+    require(chunks and next(expected, None) is None, '回复不完整，暂停收件')
+    # JSON strings can end halfway through a UTF-16 surrogate pair.
+    return ''.join(chunks).encode('utf-16-le', 'surrogatepass').decode('utf-16-le')
+
+
+def timeline_answer(row, delivered, message_id, *, failed=False):
+    """Use one read-only snapshot for input, completion metadata and the unabridged answer."""
     db = endpoint()[1] / 'paseo.db'
-    sql = """SELECT r.turn_id, r.row FROM timeline_rows r JOIN timeline_scopes s ON s.id=r.scope_id
+    sql = """SELECT r.scope_id, r.seq_start, r.turn_id, r.row FROM timeline_rows r JOIN timeline_scopes s ON s.id=r.scope_id
              WHERE s.agent_id=? AND s.subagent_id IS NULL AND r.retired_by IS NULL
                AND r.seq_start>s.active_segment_start_seq AND r.item_type=?
              ORDER BY r.seq_start DESC LIMIT 1"""
@@ -287,26 +331,85 @@ def projected_completion(row, fields):
                 connection.execute(sql, (row['task'], kind)).fetchone()
                 for kind in ('user_message', 'assistant_message')
             ]
+            require(source and reply, '缺少与本轮输入对应的回复')
+            input_scope, input_start, input_turn, prompt = source
+            scope, start, turn, payload = reply
+            sent, answer = json.loads(prompt), json.loads(payload)
+            require(
+                input_scope == scope
+                and input_start < start
+                and input_turn
+                and not sent.get('rejected')
+                and not answer.get('rejected')
+                and sent['item'].get('messageId') == row['round']
+                and sent['item']['text'] == delivered
+                and answer['item'].get('messageId') == message_id
+                and sent.get('turnId', input_turn) == input_turn
+                and answer.get('turnId', turn) == turn
+                and (turn == input_turn or (failed and turn is None)),
+                '原始输入、回复或回合不匹配',
+            )
+            if failed:
+                queued = connection.execute(
+                    'SELECT 1 FROM agent_message_queue_items WHERE recipient_id=? LIMIT 1', (row['task'],)
+                ).fetchone()
+                require(not queued and not answer.get('turnMetrics'), '仍有排队消息或本轮已成功结束')
+            else:
+                require(answer.get('turnMetrics'), '缺少本轮成功结束的证据，保留现场')
+            text = full_text(connection, scope, start, answer)
+            return text, input_turn, start, turn is None
     except sqlite3.Error as error:
-        raise ValueError('无法核实本机回合结束记录，暂停收件') from error
-    require(source and reply and source[0] and source[0] == reply[0], '缺少与本轮输入对应的回复')
-    sent, answer = json.loads(source[1]), json.loads(reply[1])
+        raise ValueError('无法核实本机回合与原文，暂停收件') from error
+
+
+def failed_turn(row, place, observed):
+    """The daemon may append a system error without a turn ID. Never infer its owner from status alone."""
+    snap = observed['snapshot']
+    error = (snap.get('lastError') or '').strip()
     require(
-        not sent.get('rejected')
-        and not answer.get('rejected')
-        and sent['item'].get('messageId') == row['round']
-        and sent['item']['text'] == fields['delivered_input']
-        and answer['item'].get('messageId') == fields['message_id']
-        and answer.get('turnMetrics'),
-        '缺少本轮成功结束的证据，保留现场',
+        snap.get('status') == 'error'
+        and error
+        and not error.startswith('Conversation history could not be saved')
+        and 'activeTurn' in snap
+        and snap['activeTurn'] is None
+        and snap.get('pendingPermissions') == [],
+        '不能仅凭错误状态确认停写',
     )
-    return dict(source='turnMetrics', turn=source[0])
+    events = read_round(row, place)
+    last = events[-1]
+    require(
+        last['type'] == 'assistant_message'
+        and not last.get('messageId')
+        and not any(e['type'] in ('turn_completed', 'turn_canceled', 'interrupted') for e in events),
+        '缺少本轮失败记录',
+    )
+    text, turn, start, confirm = timeline_answer(row, events[0]['text'], None, failed=True)
+    require(
+        text == last['text']
+        and text.split('\n\n', 1)[0] == '[System Error] ' + error
+        and all(not e.get('turnId') or e['turnId'] == turn for e in events),
+        '错误记录与本轮不匹配',
+    )
+    proof = dict(turn=turn, input=row['round'], seq=start, error=digest(text.encode()), confirmed=confirm)
+    require(row.get('stopped', proof) == proof and observe(row, place) == observed, '原任务停写状态已变化')
+    detail = (
+        '系统错误缺少回合号，核实本单失败且已停写后，点名简报 collect --confirm-stopped'
+        if confirm
+        else '本轮失败且已停写，待收取失败凭据'
+    )
+    return dict(status='error', stopped=proof, confirm=confirm, detail=detail)
 
 
 def verified_report(row, place):
     raw, fields = report(row, place)
-    if 'completion' not in fields:
-        fields['completion'] = projected_completion(row, fields)
+    prefix, marker, _ = raw.rpartition('…[truncated ')
+    if 'completion' not in fields or marker:
+        require(fields.get('message_id'), '缺少可核实的原文消息标识')
+        text, turn, _, _ = timeline_answer(row, fields['delivered_input'], fields['message_id'])
+        require(fields.get('completion', {}).get('turn') in (None, turn), '完成事件与原文回合不符')
+        require(raw == text or (marker and text.startswith(prefix) and len(text) > len(raw)), '日志与原文不匹配')
+        raw = text
+        fields['completion'] = dict(source='turnMetrics', turn=turn)
     proof = dict(**fields['completion'], message=fields['message_id'], output=digest(raw.encode()))
     require(row.get('completion', proof) == proof, '执行记录与已收报告不一致')
     row['completion'] = proof
@@ -315,4 +418,7 @@ def verified_report(row, place):
 
 def finish(state, save):
     for row in {r['task']: r for r in state['tasks'].values()}.values():
-        verified_report(row, state['place'])
+        if row.get('stopped'):
+            require(status(row, state['place']).get('stopped') == row['stopped'], '原任务停写状态已变化')
+        else:
+            verified_report(row, state['place'])

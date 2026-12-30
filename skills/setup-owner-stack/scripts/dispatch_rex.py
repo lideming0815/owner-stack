@@ -230,13 +230,26 @@ def status(row, place):
                 '执行窗格不在原位置',
             )
     # Pane requests live in the window. After an answer, only wait can advance the ledger.
-    live = (result.get('pane') or {}).get('state') if job.get('transport') == 'pane' else None
+    failed = ('cancelled', 'error', 'no_result')
+    pane = job.get('transport') == 'pane'
+    live = (result.get('pane') or {}).get('state') if pane else None
     if result.get('requests') or job.get('requests') or live == 'blocked':
         job['status'] = '待授权或答复'
+    elif pane and 'pane' in result and job['status'] in ('done', *failed):
+        gone = not job.get('block_id') and result['pane'] is None
+        idle = job.get('block_id') and live in ('idle', 'done') and not result['pane'].get('unreachable')
+        require(gone or idle, f'原窗格状态为 {live or "未知"}，未核实停写，保留占用')
     elif job['status'] in ('blocked', 'waiting') and live in ('working', 'idle', 'done', 'error'):
         job.update(status='running', detail='窗格状态已变化，待核实本轮结果')
+    elif (
+        job.get('transport') == 'host'
+        and job['status'] == 'waiting'
+        and job.get('wait_reason') == 'usage_limit'
+        and result.get('requests') == []
+    ):
+        job['auto_wait'] = True
     if (
-        job['status'] in ('cancelled', 'error', 'no_result')
+        job['status'] in failed
         and row.get('round')
         and 'block_id' in job
         and job['block_id'] is None
@@ -323,7 +336,7 @@ def fold(row, place):
     require(block and not block.get('owner'), '执行窗格已移动或被占用')
     reply = pack('cleanup', row['task'], '--done', '--if-reopenable', row['round'])[0]
     if reply.get('id') != row['task'] or reply.get('pane') != 'closed':
-        print('已保存，保留原任务至结项。')
+        print('保留原任务至结项', reply.get('reason') or '')
 
 
 def exclusive(place, expected):

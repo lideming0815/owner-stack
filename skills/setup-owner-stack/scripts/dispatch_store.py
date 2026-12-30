@@ -122,13 +122,30 @@ def settled(row):
     return row.get('receipt') or row.get('unstarted') or row.get('stopped')
 
 
+def retained(state):
+    """Only the latest command of a retained worker can still be observed."""
+    if state.get('finished'):
+        return {}
+    session = state.get('place', {}).get('session')
+    latest = {r['task']: r for r in state['tasks'].values() if r.get('task') and r.get('session') == session}
+    # Older receipts recorded the block, but not whether it was successfully folded.
+    return {
+        task: r
+        for task, r in latest.items()
+        if r.get('stopped') or (r.get('receipt') and r.get('open_pane', r.get('block')))
+    }
+
+
 def reserve(path, state, name, row):
     # Only serialize the check + registration, not the launch or the worker.
+    recheck = []
     with lock(path.parent / 'writers.lock'):
         for other in path.parent.glob('*.json'):
-            for key, prior in read(other)['tasks'].items():
-                if settled(prior):
-                    continue
+            record = read(other)
+            if record.get('finished'):
+                continue
+            retained_tasks = retained(record)
+            for key, prior in record['tasks'].items():
                 previous = prior.get('checkout', {})
                 current = row['checkout']
                 if (
@@ -137,9 +154,14 @@ def reserve(path, state, name, row):
                     and previous.get('admin') != current['admin']
                 ):
                     continue
+                if settled(prior):
+                    if retained_tasks.get(prior.get('task')) is prior:
+                        recheck.append((record['platform'], record['place'], prior))
+                    continue
                 require(
                     row.get('candidate') and previous == current and row['candidate'] == prior.get('candidate'),
                     f'{key} 仍占用这棵工作树，先核实或收件',
                 )
         state['tasks'][name] = row
         write(path, state)
+    return recheck

@@ -20,6 +20,7 @@
 4. `dispatch collect "$R/audit.md" --wait` 收取同名 JSON 的原文和候选信息。
    只有确需原人接续时，收件后用 `dispatch assign "$R/fix.md" --continue audit`。
    已停写的失败单可以另派，不能计作已通过的独立评审。
+   仅在程序提示且已核实错误属于本轮、所有写入均已停止时，才对原简报用 `collect --confirm-stopped`。
    工作结束、全部收妥且获准结束对话和可能的归档后，用 `dispatch collect "$R" --finish`。
 
 人选、权限、工作区或调用身份不明确时，暂停对应委托，保留现场，不运行设置命令。
