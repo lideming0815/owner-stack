@@ -216,6 +216,29 @@ class RexRecovery(Sandbox):
         self.call('collect', self.first, '--wait', '2', ok=False)
         self.assertFalse((self.home / 'wait').exists())
 
+    def pending_pane(self, status):
+        self.pane("status='done'")
+        self.change(status=status)
+        stub = self.home / 'rex-pack'
+        stub.write_text(
+            stub.read_text().replace(
+                'job=read(args[1])', "job=read(args[1]),requests=[],pane=dict(state=os.getenv('LIVE', 'blocked'))"
+            )
+        )
+
+    def test_pane_resumes_wait_after_answer(self):
+        self.pending_pane('blocked')
+        self.call('collect', self.first, '--wait', '2', ok=False)
+        self.assertFalse((self.home / 'wait').exists())
+        self.call('collect', self.first, '--wait', '2', LIVE='idle')
+        self.assertTrue((self.home / 'wait').exists())
+        self.assertTrue(self.first.with_suffix('.json').exists())
+
+    def test_pane_still_asking_overrides_done_ledger(self):
+        self.pending_pane('done')
+        self.call('collect', self.first, '--wait', '2', ok=False)
+        self.assertFalse(self.first.with_suffix('.json').exists())
+
 
 class Platform(Sandbox):
     def test_missing_command_does_not_bind(self):

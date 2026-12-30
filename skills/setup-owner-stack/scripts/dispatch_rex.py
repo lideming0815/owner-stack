@@ -229,8 +229,12 @@ def status(row, place):
                 info['session_id'] == place['session'] and info['block']['block_id'] == row['block'],
                 '执行窗格不在原位置',
             )
-    if result.get('requests') or job.get('requests'):
+    # Pane requests live in the window. After an answer, only wait can advance the ledger.
+    live = (result.get('pane') or {}).get('state') if job.get('transport') == 'pane' else None
+    if result.get('requests') or job.get('requests') or live == 'blocked':
         job['status'] = '待授权或答复'
+    elif job['status'] in ('blocked', 'waiting') and live in ('working', 'idle', 'done', 'error'):
+        job.update(status='running', detail='窗格状态已变化，待核实本轮结果')
     if (
         job['status'] in ('cancelled', 'error', 'no_result')
         and row.get('round')
