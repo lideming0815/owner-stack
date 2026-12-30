@@ -299,7 +299,7 @@ def main():
             path = dispatch.store.location(current)
             if path.exists() and (state := dispatch.read(path)) and (state['tasks'] or state.get('place')):
                 show_board(current)
-                return dispatch.run(dispatch.arguments(['show', str(current)]), current, platform)
+                return dispatch.run(dispatch.arguments(['show', str(current)]), current, platform, root_of=main_root)
         show(platform, root, current)
     if args.command == 'record':
         git('check-ignore', '-q', '--', str(current), cwd=root)

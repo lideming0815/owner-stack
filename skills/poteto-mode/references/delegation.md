@@ -11,6 +11,7 @@
 
 1. `dispatch people "$R"` 查看人选和备注。
    程序沿用本次绑定或全局偏好，未设置时依次探测 Rex 和 Paseo。
+   找不到命令或无法核实服务身份时保留未绑定状态，只有确认不可达才切换探测目标。
 2. 每轮在 `$R` 写新简报，按下方要求隔离材料。
    用 `dispatch assign "$R/audit.md" --at "$tree" --to "$critic" --review "$sha"` 在冻结候选上独立复核。
    实现票省略 `--review`，不同写入者分开工作树。
@@ -18,6 +19,7 @@
    接手先查原单，结果未明不重发。
 4. `dispatch collect "$R/audit.md" --wait` 收取同名 JSON 的原文和候选信息。
    只有确需原人接续时，收件后用 `dispatch assign "$R/fix.md" --continue audit`。
+   已停写的失败单可以另派，不能计作已通过的独立评审。
    工作结束、全部收妥且获准结束对话和可能的归档后，用 `dispatch collect "$R" --finish`。
 
 人选、权限、工作区或调用身份不明确时，暂停对应委托，保留现场，不运行设置命令。

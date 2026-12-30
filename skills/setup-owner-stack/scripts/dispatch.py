@@ -28,7 +28,9 @@ def select_platform():
 
         dispatch_rex.identity()
         return 'rex'
-    except (FileNotFoundError, ConnectionError):
+    except FileNotFoundError as exc:
+        raise ValueError('找不到 rex 命令，服务状态未知，未绑定平台') from exc
+    except ConnectionError:
         return 'paseo'
 
 
@@ -66,13 +68,14 @@ def assign(args, api, path, state, save, root_of):
             '续做必须已收原单，沿用原人和原目录',
         )
         check_receipt(brief.parent, args.resume, old)
+        store.verify_checkout(old, state, root_of)
         require(digest(Path(old['brief']).read_bytes()) == old['digest'], '原简报已变更，暂停续做')
         require(
             not any(t.get('prior') == old['round'] and t.get('task') == old['task'] for t in tasks.values()),
             '原轮次已续做',
         )
         if state['platform'] == 'paseo':
-            api.report(old, state['place'])
+            api.verified_report(old, state['place'])
         else:
             require(api.status(old, state['place'])['status'] == 'done', '原任务不能续做')
         row.update(task=old['task'], prior=old['round'], worker=old['worker'], cwd=old['cwd'])
@@ -91,8 +94,7 @@ def assign(args, api, path, state, save, root_of):
             model=selected.get('model'),
         )
     work = row['cwd']
-    require(Path(git(work, 'rev-parse', '--show-toplevel')).resolve() == Path(work), '请指定工作树根目录')
-    require(not state['roots'] or str(root_of(work)) in state['roots'], '执行仓库未列入本批授权')
+    row['checkout'] = old['checkout'] if args.resume else store.checkout(work, state, root_of)
     if args.review:
         head = git(work, 'rev-parse', 'HEAD')
         require(
@@ -100,12 +102,15 @@ def assign(args, api, path, state, save, root_of):
             '候选版本与送审版本不一致',
         )
         row.update(candidate=snapshot(work), expected=head)
+    if state['platform'] == 'paseo':
+        api.validate(brief, body, selected)
     store.reserve(path, state, name, row)
     try:
         target = api.prepare(state, save, args, work)
         if target and args.resume:
             require(target == old['target'], '与原任务工作区不一致')
         require(brief.read_bytes() == raw, '派单前简报已变更')
+        store.verify_checkout(row, state, root_of)
         require(not args.review or snapshot(work) == row['candidate'], '派单前候选已变化')
     except ERRORS:
         del tasks[name]
@@ -136,7 +141,7 @@ def check_receipt(directory, name, row):
     return path
 
 
-def display(state, api, target):
+def display(state, api, target, root_of):
     place = state.get('place', {})
     if place.get('owned') and not place.get('parent'):
         print('派单位置创建结果待核实，禁止重建或回收')
@@ -167,21 +172,29 @@ def display(state, api, target):
             if row.get('unstarted'):
                 print(name, '未启动', row['blocked'])
                 continue
+            if not row.get('stopped'):
+                store.verify_checkout(row, state, root_of)
             job = api.status(row, state['place'])
+            if job.get('stopped'):
+                print(name, job['status'], '已留停写凭据' if row.get('stopped') else '已停写，待收取失败凭据')
+                continue
+            if job['status'] == 'done' and state['platform'] == 'paseo':
+                api.verified_report(row, state['place'])
             status = '待收件' if job['status'] == 'done' else job['status']
             print(name, status, job.get('detail') or '', row['cwd'])
         except ERRORS as exc:
             print(name, '待核实', exc)
 
 
-def collect(directory, name, state, api, save, receipt, changes):
+def collect(directory, name, state, api, save, receipt, changes, root_of):
     row = state['tasks'][name]
     if row.get('receipt'):
         print('已收件', check_receipt(directory, name, row))
         return
     work = row['cwd']
+    store.verify_checkout(row, state, root_of)
     require(digest(Path(row['brief']).read_bytes()) == row['digest'], '简报与派发时不一致，暂停收件')
-    raw, fields = api.report(row, state['place'])
+    raw, fields = api.verified_report(row, state['place'])
     require(raw.strip() and row.get('round'), '没有可核验的本轮报告')
     save()
     entry = dict(
@@ -200,6 +213,7 @@ def collect(directory, name, state, api, save, receipt, changes):
         entry.update(expected_head=row['expected'], candidate_changed=row['drift'])
     if changes and state['platform'] == 'rex':
         entry['changed'] = changes(row['task'], work)
+    store.verify_checkout(row, state, root_of)
     target = directory / (name + '.json')
     if target.exists():
         require(not target.is_symlink() and read(target) == entry, '已有其他同名收据')
@@ -222,7 +236,7 @@ def finish(directory, state, api, save):
     if not state.get('finished'):
         for name, row in state['tasks'].items():
             require(settled(row), f'{name} 未收件，不能结项')
-            if row.get('unstarted'):
+            if not row.get('receipt'):
                 continue
             check_receipt(directory, name, row)
         state['finishing'] = True
@@ -282,10 +296,11 @@ def run(args, directory, platform=None, receipt=None, changes=None, root_of=main
     if args.command == 'show':
         require(path.exists(), '没有本次派单记录')
         state = read(path)
-        return display(state, validate(state), args.target)
+        return display(state, validate(state), args.target, root_of)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     deadline = time.monotonic() + args.wait
     while True:
+        panes = []
         with store.lock(path.with_suffix('.lock')):
             if path.exists():
                 state = read(path)
@@ -336,14 +351,23 @@ def run(args, directory, platform=None, receipt=None, changes=None, root_of=main
                 row = state['tasks'][name]
                 require(args.target == directory or str(args.target) == row['brief'], '需要原始简报')
                 if row.get('receipt'):
-                    return collect(directory, name, state, api, save, receipt, changes)
+                    return collect(directory, name, state, api, save, receipt, changes, root_of)
                 job = api.status(row, state['place'])
                 if job['status'] == 'done':
-                    return collect(directory, name, state, api, save, receipt, changes)
+                    return collect(directory, name, state, api, save, receipt, changes, root_of)
+                if job.get('stopped'):
+                    row['stopped'] = job['stopped']
+                    save()
+                    raise ValueError(f'{name} {job["status"]}，已记录停写，未收成功报告，允许另派')
                 if job['status'] != 'running' or job.get('requests'):
                     raise ValueError(f'{name} {job["status"]} {job.get("detail", "")}')
+                if job.get('transport') == 'pane':
+                    panes.append(row)
         require(time.monotonic() < deadline, '仍在执行，稍后用 show 查询')
-        time.sleep(min(2, max(0, deadline - time.monotonic())))
+        if panes:
+            api.wait_panes(panes, state['place'], deadline)
+        else:
+            time.sleep(min(2, max(0, deadline - time.monotonic())))
 
 
 if __name__ == '__main__':

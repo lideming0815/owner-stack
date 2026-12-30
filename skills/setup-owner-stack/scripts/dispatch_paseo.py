@@ -1,13 +1,29 @@
 """Local Paseo MCP for an external caller. Keep the caller and the daemon pinned."""
 
+from contextlib import closing
 from functools import lru_cache
 import http.client
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 
-from dispatch_store import main_checkout, require
+from dispatch_store import digest, main_checkout, require
+
+
+# ECMAScript trim() used by Paseo's create_agent schema. Preserve all internal whitespace.
+JS_SPACE = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
+
+
+def validate(brief, body, profile):
+    require(body.strip(JS_SPACE), '简报不能为空')
+    if profile is not None:
+        title = brief.stem.strip(JS_SPACE)
+        require(
+            title and len(title.encode('utf-16-le')) <= 120, '简报标题须为 1 至 60 个 UTF-16 单元，请缩短文件名'
+        )
+        require(profile.get('model') and profile.get('provider'), '人选缺少模型，暂停派单')
 
 
 def cli(*args):
@@ -99,7 +115,6 @@ def assign(row, place, body, save, profile):
             return
         require(reply.get('disposition') == 'turn_started', '尚未确认新轮次，不再次发送')
         return
-    require(profile.get('model') and profile.get('provider'), '人选缺少模型，暂停派单')
     settings = {
         k: profile[k] for k in ('modeId', 'thinkingOptionId', 'systemPrompt') if profile.get(k) is not None
     }
@@ -114,8 +129,8 @@ def assign(row, place, body, save, profile):
         provider=profile['provider'] + '/' + profile['model'],
         settings=settings,
         labels=row['labels'],
-        title=Path(row['brief']).stem,
-        initialPrompt=body,
+        title=Path(row['brief']).stem.strip(JS_SPACE),
+        initialPrompt=body.strip(JS_SPACE),
     )
     row['task'] = reply['agentId']
     save()
@@ -180,14 +195,7 @@ def status(row, place, *, check_queue=True):
             return dict(status='running', detail='输入已排队')
         require(row['queued'] in (last.get('messageId'), last.get('clientMessageId')), '排队输入与本轮不符')
     stamp = (snap.get('updatedAt'), snap.get('lastUserMessageAt'))
-    finished = (
-        snap.get('status') == 'idle'
-        and 'activeTurn' in snap
-        and snap['activeTurn'] is None
-        and snap.get('attentionReason') == 'finished'
-        and all(stamp)
-    )
-    return dict(status='done', stamp=stamp, finished=finished)
+    return dict(status='done', stamp=stamp)
 
 
 def transcript(items, body, prior, projected=False):
@@ -204,6 +212,8 @@ def transcript(items, body, prior, projected=False):
     )
     i, _, key = inputs[-1]
     require(sum(id_ == key for _, _, id_ in inputs) == 1, '输入标识重复')
+    turns = {x['turnId'] for x in items[i:] if x.get('turnId')}
+    require(len(turns) <= 1, '本轮输入、回复与结束事件不属于同一回合')
     messages = []
     completed = False
     for item in items[i + 1 :]:
@@ -217,8 +227,7 @@ def transcript(items, body, prior, projected=False):
             if not messages or item.get('messageId') != messages[-1].get('messageId'):
                 messages = []
             messages.append(item)
-    # 0.21.6 projects away turn_completed. Only use a finished, stable snapshot
-    # with addressable input and final message in that case.
+    # Projected messages identify a candidate only. verified_report checks its terminal evidence.
     projected_end = (
         projected
         and items[i].get('messageId')
@@ -230,23 +239,80 @@ def transcript(items, body, prior, projected=False):
 
 
 def report(row, place):
+    """Read the last answer and its input. An answer can still be a partial reply."""
     before = status(row, place, check_queue=False)
     require(before['status'] == 'done', '任务尚未结束')
     target = row['target']
     ws = tool('inspect_workspace', serverId=place['serverId'], workspaceId=target['workspaceId'])
     require(all(ws[k] == v for k, v in target.items()), '工作区已变更')
     items = history(row)
-    body = Path(row['brief']).read_bytes().decode()
-    key, raw = transcript(items, body, row.get('prior'), before['finished'])
+    file = Path(row['brief']).read_bytes()
+    require('digest' not in row or row['digest'] == digest(file), '简报与派发时不一致')
+    body = file.decode()
+    last = next((item for item in reversed(items) if item['type'] == 'user_message'), {})
+    delivered = last.get('text')
+    # create_agent trims the first prompt. A queued follow-up may preserve the
+    # original prompt or expose the normalized provider input with the same queue ID.
+    if not row.get('prior') or (row.get('queued') and delivered != body):
+        body = body.strip(JS_SPACE)
+    key, raw = transcript(items, body, row.get('prior'), projected=True)
     if row.get('queued'):
-        last = next(item for item in reversed(items) if item['type'] == 'user_message')
         require(row['queued'] in (key, last.get('clientMessageId')), '排队输入与本轮不符')
     require(not row.get('round') or row['round'] == key, '当前输入与原轮次不符')
     require(status(row, place, check_queue=False) == before, '取件期间任务状态变化')
     row['round'] = key
-    return raw, {k: v for k, v in target.items() if k != 'cwd'}
+    fields = {k: v for k, v in target.items() if k != 'cwd'}
+    fields['delivered_input'] = delivered
+    for item in reversed(items):
+        if item['type'] == 'user_message':
+            break
+        if item['type'] == 'turn_completed':
+            fields['completion'] = dict(source='turn_completed', turn=item.get('turnId'))
+        if item['type'] == 'assistant_message':
+            fields.setdefault('message_id', item.get('messageId'))
+    return raw, fields
+
+
+def projected_completion(row, fields):
+    """Paseo 0.21.6 stamps turnMetrics only for turn_completed. logs omits that row metadata."""
+    db = endpoint()[1] / 'paseo.db'
+    sql = """SELECT r.turn_id, r.row FROM timeline_rows r JOIN timeline_scopes s ON s.id=r.scope_id
+             WHERE s.agent_id=? AND s.subagent_id IS NULL AND r.retired_by IS NULL
+               AND r.seq_start>s.active_segment_start_seq AND r.item_type=?
+             ORDER BY r.seq_start DESC LIMIT 1"""
+    try:
+        with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True, timeout=1)) as connection:
+            connection.execute('BEGIN')
+            source, reply = [
+                connection.execute(sql, (row['task'], kind)).fetchone()
+                for kind in ('user_message', 'assistant_message')
+            ]
+    except sqlite3.Error as error:
+        raise ValueError('无法核实本机回合结束记录，暂停收件') from error
+    require(source and reply and source[0] and source[0] == reply[0], '缺少与本轮输入对应的回复')
+    sent, answer = json.loads(source[1]), json.loads(reply[1])
+    require(
+        not sent.get('rejected')
+        and not answer.get('rejected')
+        and sent['item'].get('messageId') == row['round']
+        and sent['item']['text'] == fields['delivered_input']
+        and answer['item'].get('messageId') == fields['message_id']
+        and answer.get('turnMetrics'),
+        '缺少本轮成功结束的证据，保留现场',
+    )
+    return dict(source='turnMetrics', turn=source[0])
+
+
+def verified_report(row, place):
+    raw, fields = report(row, place)
+    if 'completion' not in fields:
+        fields['completion'] = projected_completion(row, fields)
+    proof = dict(**fields['completion'], message=fields['message_id'], output=digest(raw.encode()))
+    require(row.get('completion', proof) == proof, '执行记录与已收报告不一致')
+    row['completion'] = proof
+    return raw, fields
 
 
 def finish(state, save):
     for row in {r['task']: r for r in state['tasks'].values()}.values():
-        report(row, state['place'])
+        verified_report(row, state['place'])

@@ -23,6 +23,33 @@ def main_checkout(work):
     return str(Path(git(work, 'worktree', 'list', '--porcelain', '-z').split('\0')[0][9:]).resolve(strict=True))
 
 
+def file_id(path):
+    stat = Path(path).stat()
+    return [stat.st_dev, stat.st_ino]
+
+
+def repository(work):
+    return file_id(git(work, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
+
+
+def checkout(work, state, root_of):
+    """Paths locate checkouts. The common Git directory and worktree admin directory identify them."""
+    require(Path(git(work, 'rev-parse', '--show-toplevel')).resolve() == Path(work), '请指定工作树根目录')
+    if state['roots'] is not None:
+        root = str(root_of(work))
+        require(
+            root in state['roots'] and state.get('authorized', {}).get(root) == repository(root),
+            '执行仓库不在原批次授权内，请核实主仓',
+        )
+    return dict(
+        repo=repository(work), admin=file_id(git(work, 'rev-parse', '--absolute-git-dir')), directory=file_id(work)
+    )
+
+
+def verify_checkout(row, state, root_of):
+    require(row.get('checkout') == checkout(row['cwd'], state, root_of), '原工作树身份不符，请核实工作区')
+
+
 def snapshot(work):
     """Include index, tracked delta and untracked files, without modifying the index."""
     h = hashlib.sha256()
@@ -86,11 +113,13 @@ def initialize(directory, platform, roots):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with lock(path.with_suffix('.lock')):
         require(not path.exists() or read(path).get('finished'), '同路径旧工作尚未结项，先核实原记录')
-        write(path, new_record(directory, platform, roots))
+        record = new_record(directory, platform, roots)
+        record['authorized'] = {root: repository(root) for root in roots}
+        write(path, record)
 
 
 def settled(row):
-    return row.get('receipt') or row.get('unstarted')
+    return row.get('receipt') or row.get('unstarted') or row.get('stopped')
 
 
 def reserve(path, state, name, row):
@@ -98,10 +127,18 @@ def reserve(path, state, name, row):
     with lock(path.parent / 'writers.lock'):
         for other in path.parent.glob('*.json'):
             for key, prior in read(other)['tasks'].items():
-                if settled(prior) or prior['cwd'] != row['cwd']:
+                if settled(prior):
+                    continue
+                previous = prior.get('checkout', {})
+                current = row['checkout']
+                if (
+                    prior['cwd'] != row['cwd']
+                    and previous.get('directory') != current['directory']
+                    and previous.get('admin') != current['admin']
+                ):
                     continue
                 require(
-                    row.get('candidate') and row['candidate'] == prior.get('candidate'),
+                    row.get('candidate') and previous == current and row['candidate'] == prior.get('candidate'),
                     f'{key} 仍占用这棵工作树，先核实或收件',
                 )
         state['tasks'][name] = row

@@ -9,7 +9,7 @@ import sys
 import time
 import uuid
 
-from dispatch_store import require
+from dispatch_store import require, settled
 
 # On macOS a GUI host may omit the app's CLI directory. Only adjust this process.
 if sys.platform == 'darwin' and not shutil.which('rex'):
@@ -60,7 +60,7 @@ def completed_jobs(state, place):
     jobs = []
     for row in rows.values():
         job = status(row, place)
-        if row.get('unstarted'):
+        if row.get('unstarted') or row.get('stopped'):
             continue
         require(row.get('receipt') and job['status'] == 'done', '仍有任务或请求未完成')
         if job.get('block_id'):
@@ -101,10 +101,7 @@ def prepare(state, save, args, work):
         if not present(place['session']):
             require(not args.resume, '原执行者已无法续做，请决定是否交接给新人')
             require(
-                all(
-                    r['brief'] == str(args.target) or r.get('receipt') or r.get('unstarted')
-                    for r in state['tasks'].values()
-                ),
+                all(r['brief'] == str(args.target) or settled(r) for r in state['tasks'].values()),
                 '原任务尚未核实，不能另开位置',
             )
             require(not completed_jobs(state, place), '原执行窗格状态尚未核实，不能另开位置')
@@ -234,7 +231,37 @@ def status(row, place):
             )
     if result.get('requests') or job.get('requests'):
         job['status'] = '待授权或答复'
+    if (
+        job['status'] in ('cancelled', 'error', 'no_result')
+        and row.get('round')
+        and 'block_id' in job
+        and job['block_id'] is None
+        and 'pending_command_id' in job
+        and job['pending_command_id'] is None
+    ):
+        job['stopped'] = dict(
+            status=job['status'], command_id=row['round'], block_id=None, pending_command_id=None
+        )
+    if row.get('stopped'):
+        require(row['stopped'] == job.get('stopped'), '原任务停写状态已变化，暂停结项')
     return job
+
+
+def wait_panes(panes, place, deadline):
+    """Only wait finalizes Pi's report in the ledger. The caller re-reads status under its lock."""
+    require(identity() == place['instance'], '服务已变化，不能等待原任务')
+    ms = min(2000, int((deadline - time.monotonic()) * 1000))
+    require(ms > 0, '仍在执行，稍后用 show 查询')
+    tasks = [r['task'] for r in panes]
+    result = subprocess.run(
+        ['rex-pack', 'wait', *tasks, '--timeout', f'{ms}ms'], capture_output=True, timeout=ms / 1000 + 5
+    )
+    require(result.returncode in (0, 10, 11, 12, 13, 124), '未确认等待结果，保留原任务')
+    rows = json.loads(result.stdout)
+    require(len(rows) == len(panes), '等待回执与任务不符')
+    for row, job in zip(panes, rows):
+        verify(row, place, job)
+        require(not job.get('requests'), '待授权或答复')
 
 
 def assign(row, place, body, save, profile):
@@ -276,7 +303,7 @@ def assign(row, place, body, save, profile):
     status(row, place)
 
 
-def report(row, place):
+def verified_report(row, place):
     job = status(row, place)
     require(job['status'] == 'done', '任务尚未完成')
     text = command('rex-pack', 'result', row['task'], '--keep')
@@ -315,6 +342,12 @@ def finish(state, save):
     require(place.get('session') and identity() == place['instance'], '原执行服务或位置无法确认')
     sid = place['session']
     parent = place['parent']
+    if place['owned'] and not present(sid):
+        require(
+            not completed_jobs(state, place) and identity() == place['instance'],
+            '原执行窗格状态尚未核实，保留现场',
+        )
+        return
     if not place.get('closing'):
         check(place)
         jobs = completed_jobs(state, place)
@@ -332,8 +365,6 @@ def finish(state, save):
         require(set(exclusive(place, {parent})) == {parent} and exited(place), '派单位置发生变化')
         place['closing'] = True
         save()
-    elif not present(sid):
-        return
     if parent in exclusive(place, {parent}):
         check(place)
         require(exited(place), '父窗格仍在使用')
