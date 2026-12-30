@@ -119,20 +119,26 @@ def initialize(directory, platform, roots):
 
 
 def settled(row):
+    # This round needs no more collection. Its worker may still wake up.
     return row.get('receipt') or row.get('unstarted') or row.get('stopped')
 
 
+def latest_tasks(state):
+    """A follow-up supersedes its previous command on the same worker."""
+    session = state.get('place', {}).get('session')
+    return {r['task']: r for r in state['tasks'].values() if r.get('task') and r.get('session') == session}
+
+
 def retained(state):
-    """Only the latest command of a retained worker can still be observed."""
+    """Which settled workers must still be checked before another writer is admitted?"""
     if state.get('finished'):
         return {}
-    session = state.get('place', {}).get('session')
-    latest = {r['task']: r for r in state['tasks'].values() if r.get('task') and r.get('session') == session}
-    # Older receipts recorded the block, but not whether it was successfully folded.
+    # Paseo keeps the agent. Older Rex receipts recorded the block but not whether it was folded.
     return {
         task: r
-        for task, r in latest.items()
-        if r.get('stopped') or (r.get('receipt') and r.get('open_pane', r.get('block')))
+        for task, r in latest_tasks(state).items()
+        if r.get('stopped')
+        or (r.get('receipt') and (state['platform'] == 'paseo' or r.get('open_pane', r.get('block'))))
     }
 
 

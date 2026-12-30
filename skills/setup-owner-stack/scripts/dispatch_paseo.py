@@ -9,7 +9,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 
-from dispatch_store import digest, main_checkout, require
+from dispatch_store import digest, latest_tasks, main_checkout, require
 
 
 # ECMAScript trim() used by Paseo's create_agent schema. Preserve all internal whitespace.
@@ -180,8 +180,12 @@ def observe(row, place):
 def status(row, place, *, check_queue=True):
     observed = observe(row, place)
     snap = observed['snapshot']
-    if row.get('stopped'):
-        require(observed['status'] == 'error', '原失败状态已变化，暂停处理')
+    lifecycle = observed['status']
+    closed = lifecycle == 'closed'
+    require(snap.get('status', lifecycle) == lifecycle, '任务状态不一致，暂停处理')
+    if closed:
+        # Stored snapshots omit activeTurn. A closed runtime proves neither outcome.
+        require(snap.get('status') == 'closed' and snap.get('pendingPermissions') == [], '回收后状态或权限未核实')
     if snap.get('pendingPermissions'):
         return dict(status='待授权或答复')
     if (
@@ -191,10 +195,11 @@ def status(row, place, *, check_queue=True):
         or (snap.get('backgroundWork') and snap['backgroundWork'].get('count') != 0)
     ):
         return dict(status='running')
-    if observed['status'] == 'error':
+    if lifecycle == 'error' or (closed and snap.get('lastError')):
         return failed_turn(row, place, observed)
-    if observed['status'] != 'idle':
-        return dict(status=observed['status'])
+    require(not row.get('stopped'), '原失败状态已变化，暂停处理')
+    if lifecycle != 'idle' and not closed:
+        return dict(status=lifecycle)
     require(
         snap.get('attentionReason') in (None, 'finished') and not snap.get('lastError'),
         '本轮有待处理事项或异常，暂停收件',
@@ -205,7 +210,8 @@ def status(row, place, *, check_queue=True):
             return dict(status='running', detail='输入已排队')
         require(row['queued'] in (last.get('messageId'), last.get('clientMessageId')), '排队输入与本轮不符')
     stamp = (snap.get('updatedAt'), snap.get('lastUserMessageAt'))
-    return dict(status='done', stamp=stamp)
+    # A candidate for collection. Only verified_report can establish success.
+    return dict(status='done', stamp=stamp, closed=closed)
 
 
 def current_input(items, body, prior):
@@ -279,13 +285,12 @@ def read_round(row, place):
     return events
 
 
-def report(row, place):
+def report(row, place, *, verify=False):
     """Read the last answer and its input. An answer can still be a partial reply."""
     before = status(row, place, check_queue=False)
     require(before['status'] == 'done', '任务尚未结束')
     events = read_round(row, place)
     raw = final_reply(events, projected=True)
-    require(status(row, place, check_queue=False) == before, '取件期间任务状态变化')
     fields = {k: v for k, v in row['target'].items() if k != 'cwd'}
     fields['delivered_input'] = events[0]['text']
     for item in reversed(events[1:]):
@@ -293,6 +298,9 @@ def report(row, place):
             fields['completion'] = dict(source='turn_completed', turn=item.get('turnId'))
         if item['type'] == 'assistant_message':
             fields.setdefault('message_id', item.get('messageId'))
+    if verify:
+        raw = verify_text(row, raw, fields, before['closed'])
+    require(status(row, place, check_queue=False) == before, '取件期间任务状态变化')
     return raw, fields
 
 
@@ -317,7 +325,7 @@ def full_text(connection, scope, start, answer):
     return ''.join(chunks).encode('utf-16-le', 'surrogatepass').decode('utf-16-le')
 
 
-def timeline_answer(row, delivered, message_id, *, failed=False):
+def timeline_answer(row, delivered, message_id, *, failed=False, closed=False):
     """Use one read-only snapshot for input, completion metadata and the unabridged answer."""
     db = endpoint()[1] / 'paseo.db'
     sql = """SELECT r.scope_id, r.seq_start, r.turn_id, r.row FROM timeline_rows r JOIN timeline_scopes s ON s.id=r.scope_id
@@ -349,11 +357,17 @@ def timeline_answer(row, delivered, message_id, *, failed=False):
                 and (turn == input_turn or (failed and turn is None)),
                 '原始输入、回复或回合不匹配',
             )
-            if failed:
+            # Only legacy inline replies may lack the queue store. Native segmented
+            # rows, closed runtimes and failures require a readable queue.
+            if failed or closed or 'seqStart' in answer or connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_message_queue_items'"
+            ).fetchone():
                 queued = connection.execute(
                     'SELECT 1 FROM agent_message_queue_items WHERE recipient_id=? LIMIT 1', (row['task'],)
                 ).fetchone()
-                require(not queued and not answer.get('turnMetrics'), '仍有排队消息或本轮已成功结束')
+                require(not queued, '仍有排队消息，保留占用')
+            if failed:
+                require(not answer.get('turnMetrics'), '本轮已成功结束')
             else:
                 require(answer.get('turnMetrics'), '缺少本轮成功结束的证据，保留现场')
             text = full_text(connection, scope, start, answer)
@@ -365,13 +379,13 @@ def timeline_answer(row, delivered, message_id, *, failed=False):
 def failed_turn(row, place, observed):
     """The daemon may append a system error without a turn ID. Never infer its owner from status alone."""
     snap = observed['snapshot']
-    error = (snap.get('lastError') or '').strip()
+    error = (snap.get('lastError') or '').strip(JS_SPACE)
     require(
-        snap.get('status') == 'error'
+        snap.get('status') in ('error', 'closed')
         and error
         and not error.startswith('Conversation history could not be saved')
-        and 'activeTurn' in snap
-        and snap['activeTurn'] is None
+        and (snap['status'] == 'closed' or 'activeTurn' in snap)
+        and snap.get('activeTurn') is None
         and snap.get('pendingPermissions') == [],
         '不能仅凭错误状态确认停写',
     )
@@ -384,9 +398,11 @@ def failed_turn(row, place, observed):
         '缺少本轮失败记录',
     )
     text, turn, start, confirm = timeline_answer(row, events[0]['text'], None, failed=True)
+    # Paseo appends optional code and diagnostic paragraphs after the entire error.
+    expected = '[System Error] ' + error
     require(
         text == last['text']
-        and text.split('\n\n', 1)[0] == '[System Error] ' + error
+        and (text == expected or text.startswith(expected + '\n\n'))
         and all(not e.get('turnId') or e['turnId'] == turn for e in events),
         '错误记录与本轮不匹配',
     )
@@ -400,25 +416,32 @@ def failed_turn(row, place, observed):
     return dict(status='error', stopped=proof, confirm=confirm, detail=detail)
 
 
-def verified_report(row, place):
-    raw, fields = report(row, place)
+def verify_text(row, raw, fields, closed):
     prefix, marker, _ = raw.rpartition('…[truncated ')
+    require(fields.get('message_id'), '缺少可核实的原文消息标识')
+    text, turn, _, _ = timeline_answer(row, fields['delivered_input'], fields['message_id'], closed=closed)
+    require(fields.get('completion', {}).get('turn') in (None, turn), '完成事件与原文回合不符')
+    require(raw == text or (marker and text.startswith(prefix) and len(text) > len(raw)), '日志与原文不匹配')
     if 'completion' not in fields or marker:
-        require(fields.get('message_id'), '缺少可核实的原文消息标识')
-        text, turn, _, _ = timeline_answer(row, fields['delivered_input'], fields['message_id'])
-        require(fields.get('completion', {}).get('turn') in (None, turn), '完成事件与原文回合不符')
-        require(raw == text or (marker and text.startswith(prefix) and len(text) > len(raw)), '日志与原文不匹配')
-        raw = text
         fields['completion'] = dict(source='turnMetrics', turn=turn)
+    return text
+
+
+def verified_report(row, place):
+    raw, fields = report(row, place, verify=True)
     proof = dict(**fields['completion'], message=fields['message_id'], output=digest(raw.encode()))
     require(row.get('completion', proof) == proof, '执行记录与已收报告不一致')
     row['completion'] = proof
     return raw, fields
 
 
+def verify_release(row, place):
+    if row.get('stopped'):
+        require(status(row, place).get('stopped') == row['stopped'], '原任务停写状态已变化')
+    else:
+        verified_report(row, place)
+
+
 def finish(state, save):
-    for row in {r['task']: r for r in state['tasks'].values()}.values():
-        if row.get('stopped'):
-            require(status(row, state['place']).get('stopped') == row['stopped'], '原任务停写状态已变化')
-        else:
-            verified_report(row, state['place'])
+    for row in latest_tasks(state).values():
+        verify_release(row, state['place'])

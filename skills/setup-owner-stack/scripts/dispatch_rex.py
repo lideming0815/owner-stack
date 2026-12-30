@@ -9,7 +9,7 @@ import sys
 import time
 import uuid
 
-from dispatch_store import require, settled
+from dispatch_store import latest_tasks, require, settled
 
 # On macOS a GUI host may omit the app's CLI directory. Only adjust this process.
 if sys.platform == 'darwin' and not shutil.which('rex'):
@@ -55,10 +55,8 @@ def present(sid):
 
 
 def completed_jobs(state, place):
-    # A follow-up replaces the job's previous command. Check only its latest receipt.
-    rows = {r['task']: r for r in state['tasks'].values() if r.get('session') == place['session']}
     jobs = []
-    for row in rows.values():
+    for row in latest_tasks(state).values():
         job = status(row, place)
         if row.get('unstarted') or row.get('stopped'):
             continue
@@ -326,6 +324,15 @@ def verified_report(row, place):
     text = command('rex-pack', 'result', row['task'], '--keep')
     require(status(row, place)['status'] == 'done', '取报告期间执行状态变化')
     return text, dict(turn=job.get('turn'))
+
+
+def verify_release(row, place):
+    job = status(row, place)
+    if row.get('stopped'):
+        require(job.get('stopped') == row['stopped'], '原任务停写凭据已变化，保留占用')
+    else:
+        require(job['status'] == 'done', '原窗格未确认停写，保留占用')
+        row['open_pane'] = job.get('transport') == 'pane' and bool(job.get('block_id'))
 
 
 def fold(row, place):

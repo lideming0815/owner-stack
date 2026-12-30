@@ -108,7 +108,7 @@ def assign(args, api, path, state, save, root_of):
     try:
         # Reserve first, then probe outside the global lock. A retained worker may have woken up.
         for platform, place, prior in previous_writers:
-            verify_release(adapter(platform), prior, place)
+            adapter(platform).verify_release(prior, place)
         target = api.prepare(state, save, args, work)
         if target and args.resume:
             require(target == old['target'], '与原任务工作区不一致')
@@ -144,15 +144,6 @@ def check_receipt(directory, name, row):
     return path
 
 
-def verify_release(api, row, place):
-    job = api.status(row, place)
-    if row.get('stopped'):
-        require(job.get('stopped') == row['stopped'], '原任务停写凭据已变化，保留占用')
-    else:
-        require(job['status'] == 'done', '原窗格未确认停写，保留占用')
-        row['open_pane'] = job.get('transport') == 'pane' and bool(job.get('block_id'))
-
-
 def display(state, api, target, root_of):
     place = state.get('place', {})
     if place.get('owned') and not place.get('parent'):
@@ -174,7 +165,7 @@ def display(state, api, target, root_of):
             if row.get('receipt'):
                 path = check_receipt(directory, name, row)
                 if retained.get(row['task']) is row:
-                    verify_release(api, row, place)
+                    api.verify_release(row, place)
                 entry = read(path)
                 print(
                     name,
@@ -238,7 +229,7 @@ def collect(directory, name, state, api, save, receipt, changes, root_of):
             api.fold(row, state['place'])
         except ERRORS as exc:
             print('未收窗，保留现场', exc)
-        verify_release(api, row, state['place'])
+        api.verify_release(row, state['place'])
     store.verify_checkout(row, state, root_of)
     target = directory / (name + '.json')
     if target.exists():
