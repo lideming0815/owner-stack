@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -264,6 +265,139 @@ class PaseoDelivery(unittest.TestCase):
     def test_direct_start_wrong_message(self):
         self.send({'success': True, 'disposition': 'turn_started', 'messageId': 'next'})
         self.reject_external(False)
+
+
+class RexLaunchHistory(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.call('start', 'upgrade', '--repo', self.hub)
+        self.blocks = self.home / 'blocks'
+        self.blocks.write_text('["block:p"]')
+        self.ledger = self.home / 'ledger'
+        self.place = ('--session', 'session:s', '--block', 'block:p')
+        self.args = ('--at', self.tree, '--to', 'reader', *self.place)
+        # The client dies before the server sees launch. All reads still use the fixture.
+        shim = self.home / 'unavailable'
+        shim.mkdir()
+        command = shim / 'rex-pack'
+        command.write_text('#!/bin/sh\nif [ "$1" = launch ]; then exit 124; fi\nexec "$HOME/rex-pack" "$@"\n')
+        command.chmod(0o700)
+        self.unavailable = f'{shim}:{self.env["PATH"]}'
+
+    def seed_external(self, brief):
+        subprocess.run(
+            [self.home / 'rex-pack', 'launch', *self.place, '-w', 'reader', '-d', self.tree, '-f', brief],
+            env=self.env,
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        return json.loads(self.ledger.read_text())
+
+    def reject_history(self, brief, cli):
+        before = self.blocks.read_bytes()
+        error = self.call('collect', brief, cli=cli, ok=False)
+        self.assertIn('无法唯一找回', error)
+        self.assertFalse(brief.with_suffix('.json').exists())
+        self.call('collect', brief.parent, '--finish', cli=cli, ok=False)
+        self.call('assign', self.brief('other', brief.parent), *self.args, cli=cli, ok=False)
+        self.assertEqual(self.blocks.read_bytes(), before)
+        self.assertEqual(len(self.ledger.read_text().splitlines()), 1)
+
+    def test_owner_cannot_take_a_borrowed_positions_old_job(self):
+        brief = self.brief('audit')
+        self.seed_external(brief)
+        self.call('assign', brief, *self.args, PATH=self.unavailable, ok=False)
+        self.reject_history(brief, self.batch)
+
+    def test_standalone_cannot_take_a_borrowed_positions_old_job(self):
+        brief = self.brief('audit', self.single)
+        self.seed_external(brief)
+        self.call('assign', brief, *self.args, cli=self.dispatch, PATH=self.unavailable, ok=False)
+        self.reject_history(brief, self.dispatch)
+
+    def test_launch_already_in_progress_cannot_be_adopted_when_it_finishes(self):
+        brief = self.brief('audit')
+        event = self.seed_external(brief)
+        event['id'] = 42
+        self.ledger.write_text(
+            json.dumps({'op': 'job.launch', 'id': 42, 'path': str(self.tree), 'outcome': None})
+        )
+        self.call('assign', brief, *self.args, PATH=self.unavailable, ok=False)
+        self.ledger.write_text(json.dumps(event))
+        self.reject_history(brief, self.batch)
+
+    def test_external_launch_after_attempt_is_not_ours(self):
+        brief = self.brief('audit')
+        self.call('assign', brief, *self.args, PATH=self.unavailable, ok=False)
+        event = self.seed_external(brief)
+        job = self.home / event['job_id']
+        job.write_text(json.dumps(dict(json.loads(job.read_text()), label=brief.stem)))
+        before = self.blocks.read_bytes()
+        self.call('collect', brief, ok=False)
+        self.assertFalse(brief.with_suffix('.json').exists())
+        self.call('collect', brief.parent, '--finish', ok=False)
+        self.assertEqual(self.blocks.read_bytes(), before)
+
+    def test_launch_label_survives_lost_response(self):
+        brief = self.brief('audit')
+        shim = self.home / 'trace'
+        shim.mkdir()
+        command = shim / 'rex-pack'
+        command.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = launch ]; then printf "%s\\n" "$@" > "$HOME/args"; fi\n'
+            'exec "$HOME/rex-pack" "$@"\n'
+        )
+        command.chmod(0o700)
+        self.call('assign', brief, *self.args, PATH=f'{shim}:{self.env["PATH"]}', LOST='1', ok=False)
+        args = (self.home / 'args').read_text().splitlines()
+        label = args[args.index('--label') + 1]
+        self.assertIn(brief.stem, label)
+        self.assertNotEqual(brief.stem, label)
+        job = self.home / json.loads(self.ledger.read_text())['job_id']
+        job.write_text(json.dumps(dict(json.loads(job.read_text()), label=label)))
+        self.call('collect', brief)
+        self.call('collect', self.folder, '--finish')
+        self.assertEqual(json.loads(self.blocks.read_text()), ['block:p'])
+
+    def test_new_launch_found_after_lost_response_despite_old_match(self):
+        brief = self.brief('audit', self.single)
+        old = self.seed_external(brief)
+        before = self.blocks.read_bytes()
+        self.call('assign', brief, *self.args, cli=self.dispatch, LOST='1', ok=False)
+        self.call('collect', brief, cli=self.dispatch)
+        receipt = json.loads(brief.with_suffix('.json').read_text())
+        events = self.ledger.read_text().splitlines()
+        self.assertEqual(len(events), 2)
+        self.assertNotEqual(receipt['task'], old['job_id'])
+        self.assertEqual(receipt['task'], json.loads(events[1])['job_id'])
+        self.call('collect', self.single, '--finish', cli=self.dispatch)
+        self.assertEqual(self.blocks.read_bytes(), before)
+
+    def remove_baseline(self, brief):
+        with patch.dict(os.environ, self.env, clear=True):
+            path = dispatch.store.location(brief.parent)
+            state = dispatch.store.read(path)
+            row = state['tasks'][brief.stem]
+            row.pop('launch_baseline', None)
+            row.pop('verified', None)
+            dispatch.store.write(path, state)
+
+    def test_legacy_without_task_or_baseline_keeps_reservation(self):
+        brief = self.brief('audit')
+        self.seed_external(brief)
+        self.call('assign', brief, *self.args, PATH=self.unavailable, ok=False)
+        self.remove_baseline(brief)
+        self.reject_history(brief, self.batch)
+
+    def test_legacy_job_and_command_still_verify_without_baseline(self):
+        brief = self.brief('audit')
+        self.call('assign', brief, *self.args)
+        self.remove_baseline(brief)
+        self.call('collect', brief)
+        self.call('collect', self.folder, '--finish')
+        self.assertEqual(json.loads(self.blocks.read_text()), ['block:p'])
 
 
 if __name__ == '__main__':

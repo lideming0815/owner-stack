@@ -130,6 +130,15 @@ def prepare(state, save, args, work):
             place.update(session=reply['session_id'], window=win['window_id'], parent=win['block_ids'][0])
         save()
     check(place)
+    if not args.resume:
+        # Saved with the attempt before launch, while an interrupted read is still recoverable.
+        row = state['tasks'][args.target.stem]
+        row['launch_label'] = f'{args.target.stem} · {uuid.uuid4().hex[:12]}'
+        row['launch_baseline'] = [
+            launch_key(event)
+            for event in pack('log', '--worktree', work, '--json')
+            if event['op'] == 'job.launch' and event.get('path') == work
+        ]
     if place['owned']:
         for _ in range(10):
             if exited(place):
@@ -142,8 +151,17 @@ def exited(place):
     return rex('block', 'call', '-b', place['parent'], 'process', '{}').get('last_exit', {}).get('exit_code') == 0
 
 
+def launch_key(event):
+    # Rex records an operation ID before it has a job ID, command or outcome.
+    key = event.get('id') or event.get('job_id')
+    require(key, '启动记录缺少操作和任务标识，无法核对')
+    return key
+
+
 def ledger(row, place):
     job = row.get('task')
+    baseline = row.get('launch_baseline')
+    require(job or baseline is not None, '缺少启动前的账本记录，无法唯一找回派单，保留现场，不重发')
     events = pack('log', '--job', job, '--json') if job else pack('log', '--all', '--json')
     for event in events:
         detail = event.get('detail') or {}
@@ -156,6 +174,7 @@ def ledger(row, place):
             event.get('op') != 'job.launch'
             or detail.get('brief') != row['brief']
             or detail.get('worker') != row['worker']
+            or launch_key(event) in (baseline or ())
         ):
             continue
         if job and event['job_id'] != job:
@@ -176,6 +195,9 @@ def verify(row, place, job):
         and job['workdir'] == row['cwd'],
         '执行位置与本单不符，暂停派单',
     )
+    # Another client may have launched an identical brief after our baseline.
+    if row.get('launch_label') and 'label' in job:
+        require(job['label'] == row['launch_label'], '启动标签与本次派单不符，保留现场，不重发')
     require(not job.get('held_for_inspection'), '任务已被标记为待核实，保留现场')
     require(
         job.get('worker_name') in (None, row['worker'])
@@ -294,7 +316,7 @@ def assign(row, place, body, save, profile):
             '-w',
             row['worker'],
             '--label',
-            Path(row['brief']).stem,
+            row['launch_label'],
             '-f',
             row['brief'],
         ]
