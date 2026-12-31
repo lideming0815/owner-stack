@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tempfile
 import uuid
@@ -54,21 +55,46 @@ def verify_checkout(row, state, root_of):
     require(row.get('checkout') == checkout(row['cwd'], state, root_of), '原工作树身份不符，请核实工作区')
 
 
+def candidate_files(work):
+    root = Path(work).resolve(strict=True)
+    checked = {root}
+    for name in git(work, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0')[:-1]:
+        path = root / name
+        if path.parent not in checked:
+            # A tracked directory may have been replaced by a symlink.
+            try:
+                resolved = path.parent.resolve()
+            except RuntimeError as exc:
+                raise ValueError(f'候选路径含循环软链 {name}') from exc
+            require(resolved == path.parent, f'候选路径经过软链 {name}')
+            checked.add(path.parent)
+        yield name, path
+
+
 def snapshot(work):
-    """Include index, tracked delta and untracked files, without modifying the index."""
-    h = hashlib.sha256()
+    """Compare Git layers and what a worker can actually read and execute."""
+    # Older digests omitted tracked bytes. Treat in-flight legacy reviews as changed.
+    h = hashlib.sha256(b'candidate-v2\0')
     h.update(git(work, 'rev-parse', 'HEAD').encode())
     for flags in (['--cached'], []):
         diff = ['git', 'diff', '--no-ext-diff', '--no-textconv', '--binary', *flags]
         h.update(hashlib.sha256(subprocess.check_output(diff, cwd=work)).digest())
-    for name in git(work, 'ls-files', '-zo', '--exclude-standard').split('\0')[:-1]:
-        path = Path(work) / name
+    # Git can normalize line endings and ignore mode changes even on a clean tree.
+    for name, path in candidate_files(work):
         h.update(os.fsencode(name) + b'\0')
-        h.update(str(path.lstat().st_mode).encode() + b'\0')
-        if path.is_symlink():
+        try:
+            mode = path.lstat().st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            h.update(b'missing\0')
+            continue
+        h.update(str(mode).encode() + b'\0')
+        if stat.S_ISDIR(mode):
+            # Gitlinks and files replaced by directories. Git tracks the gitlink itself.
+            continue
+        if stat.S_ISLNK(mode):
             h.update(hashlib.sha256(os.fsencode(os.readlink(path))).digest())
         else:
-            require(path.is_file(), f'无法核实候选中的特殊文件 {path}')
+            require(stat.S_ISREG(mode), f'无法核实候选中的特殊文件 {path}')
             content = hashlib.sha256()
             with path.open('rb') as source:
                 for chunk in iter(lambda: source.read(1024 * 1024), b''):
@@ -197,8 +223,7 @@ def reserve(path, state, name, row):
 
 def verify_links(work):
     # A copied absolute link can silently send writes back to the original checkout.
-    for name in git(work, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0')[:-1]:
-        path = Path(work) / name
+    for name, path in candidate_files(work):
         if path.is_symlink():
             try:
                 inside = not os.path.isabs(os.readlink(path)) and path.resolve().is_relative_to(work)
