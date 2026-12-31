@@ -67,5 +67,34 @@ class Receipt(Sandbox):
         self.assertEqual(json.loads(self.target.read_text())['raw'], 'raw report\n')
 
 
+class RetainedHost(Sandbox):
+    def handoff(self, cross_record):
+        self.call('start', 'upgrade', '--repo', self.hub)
+        first = self.brief('first')
+        self.call('assign', first, '--at', self.tree, '--to', 'reader')
+        job = next(self.home.glob('job-*'))
+        idle = {**json.loads(job.read_text()), 'transport': 'host'}
+        job.write_text(json.dumps(idle))
+        self.call('collect', first)
+        self.assertIn(idle['block_id'], json.loads((self.home / 'blocks').read_text()))
+        job.write_text(json.dumps({**idle, 'status': 'running', 'command_id': 'external'}))
+        other = self.brief('second', self.single if cross_record else self.folder)
+        cli = self.dispatch if cross_record else self.batch
+        args = ('assign', other, '--at', self.tree, '--to', 'reader')
+        self.call(*args, cli=cli, ok=False)
+        self.assertEqual(len((self.home / 'ledger').read_text().splitlines()), 1)
+        job.write_text(json.dumps(idle))
+        self.call(*args, cli=cli)
+        events = (self.home / 'ledger').read_text().splitlines()
+        self.assertEqual(len(events), 2)
+        self.assertNotEqual(json.loads(events[-1])['path'], str(self.tree))
+
+    def test_same_record(self):
+        self.handoff(False)
+
+    def test_cross_record(self):
+        self.handoff(True)
+
+
 if __name__ == '__main__':
     unittest.main()

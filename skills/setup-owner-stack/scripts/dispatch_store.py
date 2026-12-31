@@ -172,13 +172,8 @@ def retained(state):
     """Which settled workers must still be checked before another writer is admitted?"""
     if state.get('finished'):
         return {}
-    # Paseo keeps the agent. Older Rex receipts recorded the block but not whether it was folded.
-    return {
-        task: r
-        for task, r in latest_tasks(state).items()
-        if r.get('stopped')
-        or (r.get('receipt') and (state['platform'] == 'paseo' or r.get('open_pane', r.get('block'))))
-    }
+    # A completed host job can resume too. A cached pane flag cannot prove inactivity.
+    return {task: r for task, r in latest_tasks(state).items() if r.get('stopped') or r.get('receipt')}
 
 
 def reserve(path, state, name, row):

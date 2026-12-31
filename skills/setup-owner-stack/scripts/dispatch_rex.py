@@ -332,7 +332,6 @@ def verify_release(row, place):
         require(job.get('stopped') == row['stopped'], '原任务停写凭据已变化，保留占用')
     else:
         require(job['status'] == 'done', '原窗格未确认停写，保留占用')
-        row['open_pane'] = job.get('transport') == 'pane' and bool(job.get('block_id'))
 
 
 def fold(row, place):
