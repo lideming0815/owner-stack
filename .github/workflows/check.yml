@@ -33,6 +33,7 @@ jobs:
       - run: python3 .github/scripts/test_dispatch_isolation.py
       - run: python3 .github/scripts/test_dispatch_candidate.py
       - run: python3 .github/scripts/test_dispatch_receipt.py
+      - run: python3 .github/scripts/test_dispatch_delivery.py
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -59,4 +60,5 @@ jobs:
       - run: /usr/bin/python3 .github/scripts/test_dispatch_isolation.py
       - run: /usr/bin/python3 .github/scripts/test_dispatch_candidate.py
       - run: /usr/bin/python3 .github/scripts/test_dispatch_receipt.py
+      - run: /usr/bin/python3 .github/scripts/test_dispatch_delivery.py
       - run: /usr/bin/python3 .github/scripts/stack.py check
