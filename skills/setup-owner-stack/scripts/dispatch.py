@@ -218,20 +218,39 @@ def display(state, api, target, root_of):
             print(name, '待核实', exc)
 
 
+def candidate_changed(row, state, root_of):
+    if snapshot(row['cwd']) != row['candidate']:
+        return True
+    source = row.get('source')
+    if not source:
+        return False
+    try:
+        store.verify_checkout(source, state, root_of)
+        return snapshot(source['cwd']) != row['candidate']
+    except ERRORS:
+        return True
+
+
+def write_staged(staged, entry):
+    staged.seek(0)
+    json.dump(entry, staged, ensure_ascii=False, indent=2)
+    staged.truncate()
+    staged.flush()
+    os.fsync(staged.fileno())
+
+
 @contextmanager
 def stage_receipt(target, entry, slot):
     # Retry after publication but before saving the ledger. Never fold twice.
     if target.exists() or target.is_symlink():
         require(not target.is_symlink() and read(target) == entry, '已有其他同名收据')
-        yield False
+        yield None
         return
     guard = slot(target.parent, entry) if slot else nullcontext()
     with guard, tempfile.NamedTemporaryFile('w', dir=target.parent, encoding='utf-8') as staged:
-        json.dump(entry, staged, ensure_ascii=False, indent=2)
-        staged.flush()
-        os.fsync(staged.fileno())
+        write_staged(staged, entry)
         # A worker may wake during cleanup. Publish only after the caller rechecks it.
-        yield True
+        yield staged
         os.link(staged.name, target)
 
 
@@ -261,26 +280,23 @@ def collect(directory, name, state, api, save, receipt, changes, root_of):
     if source:
         entry.update(source_cwd=source['cwd'], source_head=source['head'])
     if row.get('candidate'):
-        row['drift'] = snapshot(work) != row['candidate']
-        if source:
-            try:
-                store.verify_checkout(source, state, root_of)
-                row['drift'] |= snapshot(source['cwd']) != row['candidate']
-            except ERRORS:
-                row['drift'] = True
+        row['drift'] = candidate_changed(row, state, root_of)
         entry.update(expected_head=row['expected'], candidate_changed=row['drift'])
     if changes and state['platform'] == 'rex':
         entry['changed'] = changes(row['task'], work)
     target = directory / (name + '.json')
-    with stage_receipt(target, entry, receipt) as fresh:
+    with stage_receipt(target, entry, receipt) as staged:
         if state['platform'] == 'rex':
-            if fresh:
+            if staged:
                 try:
                     api.fold(row, state['place'])
                 except ERRORS as exc:
                     print('未收窗，保留现场', exc)
             api.verify_release(row, state['place'])
         store.verify_checkout(row, state, root_of)
+        if staged and entry.get('candidate_changed') is False and candidate_changed(row, state, root_of):
+            row['drift'] = entry['candidate_changed'] = True
+            write_staged(staged, entry)
     raw_receipt = target.read_bytes()
     require(not target.is_symlink() and json.loads(raw_receipt) == entry, '收据内容已变化，暂停收件')
     row['receipt'] = digest(raw_receipt)

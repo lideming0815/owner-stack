@@ -70,6 +70,26 @@ class Candidate(Sandbox):
     def test_copy_changes(self):
         self.check_delivery('copy')
 
+    def change_during_cleanup(self, source):
+        self.seed()
+        self.launch('--review', self.head)
+        path = self.script if source else self.destination() / self.script.name
+        stub = self.home / 'rex-pack'
+        stub.write_text(stub.read_text().replace(
+            "    if op=='cleanup':",
+            f"    if op=='cleanup':\n        Path({str(path)!r}).chmod(0o644)",
+        ))
+        drift = self.drift()
+        with self.assertRaises(PermissionError):
+            self.execute(path)
+        self.assertTrue(drift)
+
+    def test_source_changes_while_closing(self):
+        self.change_during_cleanup(True)
+
+    def test_worker_changes_while_closing(self):
+        self.change_during_cleanup(False)
+
     def test_unchanged(self):
         self.check_delivery(None)
 
