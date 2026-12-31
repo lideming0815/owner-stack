@@ -106,6 +106,7 @@ python3 .github/scripts/stack.py update        # 以后更新：拉取、补链�
 - 同树另派、Paseo 空闲回收与多段错误核验运行 `python3 .github/scripts/test_dispatch_lifecycle.py`。
 - 执行者换人后的独立工作树、迟到写入和工作区核对运行 `python3 .github/scripts/test_dispatch_isolation.py`。
 - 评审候选的文件内容与执行权限运行 `python3 .github/scripts/test_dispatch_candidate.py`。
+- 收据冲突与中断恢复运行 `python3 .github/scripts/test_dispatch_receipt.py`。
 - 两种模式的 CLI 示例运行 `python3 .github/scripts/test_dispatch.py`，首份收据前的续批、MCP 请求和并发收取运行 `python3 .github/scripts/test_handoff.py`。
   两者都需要 `jq`，使用隔离数据，不发真实任务。
 - 平台与插件回归运行 `python3 .github/scripts/test_owner.py` 和 `node --test .github/scripts/test_worktree.mjs`（Node 24 以上）。

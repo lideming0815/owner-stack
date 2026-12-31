@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
@@ -134,7 +135,8 @@ def receipts(current):
     return saved
 
 
-def save_receipt(current, name, entry):
+@contextmanager
+def receipt_slot(current, entry):
     # 同一轮可能用不同文件名交回，锁住批次而非目标文件。
     with (current / 'platform').open() as binding:
         fcntl.flock(binding, fcntl.LOCK_EX)
@@ -145,6 +147,11 @@ def save_receipt(current, name, entry):
             if 'round' in entry and saved.get('round') == entry['round']:
                 sys.exit(f'这一轮已收在 {previous}.json')
             count += 1
+        yield count
+
+
+def save_receipt(current, name, entry):
+    with receipt_slot(current, entry) as count:
         with (current / (name + '.json')).open('x', encoding='utf-8') as output:
             json.dump(entry, output, ensure_ascii=False, indent=2)
         return count
@@ -228,7 +235,7 @@ def managed():
     platform = binding.read_text().strip()
     if args.command == 'show':
         show_board(directory)
-    dispatch.run(args, directory, platform, receipt=save_receipt, changes=changed_files, root_of=main_root)
+    dispatch.run(args, directory, platform, receipt=receipt_slot, changes=changed_files, root_of=main_root)
 
 
 def main():

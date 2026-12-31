@@ -1,10 +1,13 @@
 """One work record, one platform. Brief names identify immutable rounds."""
 
 import argparse
+from contextlib import contextmanager, nullcontext
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -207,6 +210,23 @@ def display(state, api, target, root_of):
             print(name, '待核实', exc)
 
 
+@contextmanager
+def stage_receipt(target, entry, slot):
+    # Retry after publication but before saving the ledger. Never fold twice.
+    if target.exists() or target.is_symlink():
+        require(not target.is_symlink() and read(target) == entry, '已有其他同名收据')
+        yield False
+        return
+    guard = slot(target.parent, entry) if slot else nullcontext()
+    with guard, tempfile.NamedTemporaryFile('w', dir=target.parent, encoding='utf-8') as staged:
+        json.dump(entry, staged, ensure_ascii=False, indent=2)
+        staged.flush()
+        os.fsync(staged.fileno())
+        # A worker may wake during cleanup. Publish only after the caller rechecks it.
+        yield True
+        os.link(staged.name, target)
+
+
 def collect(directory, name, state, api, save, receipt, changes, root_of):
     row = state['tasks'][name]
     if row.get('receipt'):
@@ -243,23 +263,19 @@ def collect(directory, name, state, api, save, receipt, changes, root_of):
         entry.update(expected_head=row['expected'], candidate_changed=row['drift'])
     if changes and state['platform'] == 'rex':
         entry['changed'] = changes(row['task'], work)
-    if state['platform'] == 'rex':
-        # The original report remains in the ledger even when cleanup keeps the pane open.
-        try:
-            api.fold(row, state['place'])
-        except ERRORS as exc:
-            print('未收窗，保留现场', exc)
-        api.verify_release(row, state['place'])
-    store.verify_checkout(row, state, root_of)
     target = directory / (name + '.json')
-    if target.exists():
-        require(not target.is_symlink() and read(target) == entry, '已有其他同名收据')
-    elif receipt:
-        receipt(directory, name, entry)
-    else:
-        with target.open('x', encoding='utf-8') as out:
-            json.dump(entry, out, ensure_ascii=False, indent=2)
-    row['receipt'] = digest(target.read_bytes())
+    with stage_receipt(target, entry, receipt) as fresh:
+        if state['platform'] == 'rex':
+            if fresh:
+                try:
+                    api.fold(row, state['place'])
+                except ERRORS as exc:
+                    print('未收窗，保留现场', exc)
+            api.verify_release(row, state['place'])
+        store.verify_checkout(row, state, root_of)
+    raw_receipt = target.read_bytes()
+    require(not target.is_symlink() and json.loads(raw_receipt) == entry, '收据内容已变化，暂停收件')
+    row['receipt'] = digest(raw_receipt)
     save()
     print('已收件', target, '候选变化，需复核' if row.get('drift') else '')
 
