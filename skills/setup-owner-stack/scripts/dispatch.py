@@ -62,7 +62,7 @@ def assign(args, api, path, state, save, root_of):
     tasks = state['tasks']
     require(name not in tasks, f'{name} 已登记，先 show 核对，不能重复发送')
     require(not (brief.parent / (name + '.json')).exists(), '同名收据已存在，请换新轮次')
-    row = dict(brief=str(brief), digest=digest(raw))
+    row = dict(brief=str(brief), digest=digest(raw), delivery='preparing')
     selected = None
     if args.resume:
         old = tasks[args.resume]
@@ -74,7 +74,10 @@ def assign(args, api, path, state, save, root_of):
         store.verify_checkout(old, state, root_of)
         require(digest(Path(old['brief']).read_bytes()) == old['digest'], '原简报已变更，暂停续做')
         require(
-            not any(t.get('prior') == old['round'] and t.get('task') == old['task'] for t in tasks.values()),
+            not any(
+                t.get('prior') == old['round'] and t.get('task') == old['task'] and not t.get('unstarted')
+                for t in tasks.values()
+            ),
             '原轮次已续做',
         )
         if state['platform'] == 'paseo':
@@ -138,6 +141,8 @@ def assign(args, api, path, state, save, root_of):
         row['target'] = target
     if state['platform'] == 'rex':
         row['session'] = state['place']['session']
+    # After this write a crash cannot prove the request was never sent.
+    row['delivery'] = 'attempted'
     save()
     api.assign(row, state['place'], body, save, selected)
     require(brief.read_bytes() == raw, '派发期间简报有变更，需核实原任务')
@@ -188,6 +193,9 @@ def display(state, api, target, root_of):
                     entry['cwd'],
                     '候选变化，需复核' if row.get('drift') else '',
                 )
+                continue
+            if row.get('delivery') == 'preparing':
+                print(name, '派单准备中，若已中断请用 collect 核实', row.get('preparing', row['cwd']))
                 continue
             if row.get('unstarted'):
                 print(name, '未启动', row['blocked'])
@@ -411,6 +419,15 @@ def run(args, directory, platform=None, receipt=None, changes=None, root_of=main
                 if row.get('receipt'):
                     require(not args.confirm_stopped, '本轮已收件，不能登记失败')
                     return collect(directory, name, state, api, save, receipt, changes, root_of)
+                if row.get('delivery') == 'preparing':
+                    # Holding the record lock excludes a live sender. Keep the checkout and platform binding.
+                    require(not args.confirm_stopped, '准备中断，不能登记为执行失败')
+                    with store.lock(path.parent / 'writers.lock'):
+                        work = row.pop('preparing', row['cwd'])
+                        row.update(delivery='unsent', unstarted=True, blocked=f'准备中断，未发送，保留现场 {work}')
+                        save()
+                if row.get('unstarted'):
+                    raise ValueError(f'{name} 未启动 {row["blocked"]}')
                 job = api.status(row, state['place'])
                 if args.confirm_stopped:
                     require(job.get('confirm'), '缺少可人工核实的本轮失败凭据')

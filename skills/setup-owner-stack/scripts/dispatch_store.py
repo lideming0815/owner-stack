@@ -160,7 +160,12 @@ def settled(row):
 def latest_tasks(state):
     """A follow-up supersedes its previous command on the same worker."""
     session = state.get('place', {}).get('session')
-    return {r['task']: r for r in state['tasks'].values() if r.get('task') and r.get('session') == session}
+    # A continuation borrows the old task ID before sending. It cannot supersede that round yet.
+    return {
+        r['task']: r
+        for r in state['tasks'].values()
+        if r.get('task') and r.get('session') == session and r.get('delivery') not in ('preparing', 'unsent')
+    }
 
 
 def retained(state):

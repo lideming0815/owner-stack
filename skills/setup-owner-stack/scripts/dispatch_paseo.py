@@ -134,11 +134,15 @@ def assign(row, place, body, save, profile):
             'send_agent_prompt', serverId=server, agentId=row['task'], prompt=body, activeTurnBehavior='queue'
         )
         require(reply.get('success'), '未确认续发，不再次发送')
-        if reply.get('deliveryStatus') == 'queued' and reply.get('messageId'):
+        if reply.get('deliveryStatus') == 'queued':
+            require(reply.get('messageId'), '续发排队缺少消息标识，先核实，不再次发送')
             row['queued'] = reply['messageId']
-            save()
-            return
-        require(reply.get('disposition') == 'turn_started', '尚未确认新轮次，不再次发送')
+        else:
+            require(reply.get('disposition') == 'turn_started', '尚未确认新轮次，不再次发送')
+            row['delivery'] = 'turn_started'
+            if reply.get('messageId'):
+                row['round'] = reply['messageId']
+        save()
         return
     settings = {
         k: profile[k] for k in ('modeId', 'thinkingOptionId', 'systemPrompt') if profile.get(k) is not None
@@ -289,6 +293,11 @@ def final_reply(items, projected):
 
 
 def read_round(row, place):
+    # An adjacent, identical prompt may have come from another client after a timeout.
+    require(
+        not row.get('prior') or row.get('queued') or row.get('delivery') == 'turn_started',
+        '续发结果不明，缺少本次投递凭据，不能认领或重发',
+    )
     target = row['target']
     ws = tool('inspect_workspace', serverId=place['serverId'], workspaceId=target['workspaceId'])
     require(all(ws[k] == v for k, v in target.items()), '工作区已变更')
